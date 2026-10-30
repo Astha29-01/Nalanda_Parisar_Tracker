@@ -1,0 +1,21 @@
+{
+  "pdf_signature": {
+    "modified_time": 1793341891867083300,
+    "size": 4870204
+  },
+  "pdf_file": "data\\raw\\nalanda_parisar.pdf",
+  "last_result": {
+    "status": "success",
+    "pdf_file": "data\\raw\\nalanda_parisar.pdf",
+    "total_pages": 36,
+    "mapped_pages": 31,
+    "unmapped_pages": 5,
+    "extracted_images": 14,
+    "small_images_skipped": 0,
+    "non_photo_images_skipped": 0,
+    "duplicate_images_skipped": 4,
+    "rendered_page_fallbacks": 17,
+    "failed_images": 0,
+    "message": "14 displayed PDF images extracted and 17 page fallback images created."
+  }
+}

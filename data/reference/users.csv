@@ -1,0 +1,4 @@
+username,email,phone,password_hash,role,active,registered_at
+admin,admin@example.com,9999999999,$2b$12$Ta/GZ.RKazHCT1F6G5R3SeqFggWHgFq2/4UL7N526zHswljvHgjYG,admin,false,
+Avilipsa Mahapatra,avilipsamahapatra1234@gmail.com,9040239335,$2b$12$0UjzlbBSIkkm8ztPtI1IvOf.OcysNY507ZioE08jeIAioasu3.gsS,admin,true,
+Astha,avilipsa.mahapatra@ey.in.com,9040239335,$2b$12$tUc60xzUdeVzUr7Fnmb5OOGPPgE7UkUQfLeFRx3XfBpJwASd6KEzW,user,true,
