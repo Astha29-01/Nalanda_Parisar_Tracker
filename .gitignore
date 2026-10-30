@@ -1,0 +1,37 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Editors
+.vscode/
+.idea/
+
+# Credentials and secrets
+.env
+.env.*
+.streamlit/secrets.toml
+secrets.toml
+
+# User authentication and reset data
+data/reference/users.csv
+data/processed/password_reset_tokens.csv
+
+# Runtime-generated records
+data/project_updates.csv
+data/admin_delete_audit.csv
+data/deleted_projects.csv
+data/project_financial_transactions.csv
+data/project_admin_overrides.csv
+data/processed/pdf_image_extraction_state.json
+
+# Temporary files
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+
+data/audit/login_logs.csv
+data/processed/password_reset_requests.csv

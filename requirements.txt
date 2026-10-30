@@ -1,0 +1,13 @@
+streamlit
+pandas
+bcrypt
+plotly
+streamlit-autorefresh
+reportlab
+Pillow
+openpyxl
+PyMuPDF
+folium
+streamlit-folium
+shapely
+streamlit[pdf]
