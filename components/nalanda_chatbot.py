@@ -516,6 +516,17 @@ def show_chat_panel():
                         key="close_nalanda_chat_button",
                         help="Close assistant"
                     ):
+                        chat_history = st.session_state.get(
+                            "nalanda_chat_history",
+                            []
+                        )
+                        if (
+                            chat_history
+                            and chat_history[-1].get("kind")
+                            == "opening_greeting"
+                        ):
+                            chat_history.pop()
+
                         st.session_state["nalanda_chat_open"] = False
                         st.rerun()
 
@@ -525,6 +536,7 @@ def show_chat_panel():
             st.session_state["nalanda_chat_history"].append({
                 "role": "assistant",
                 "content": greeting,
+                "kind": "opening_greeting",
             })
             st.session_state["nalanda_chat_greeting_pending"] = False
 
