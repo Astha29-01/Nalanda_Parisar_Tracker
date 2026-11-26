@@ -357,13 +357,18 @@ def _requested_seating_capacity(question: str) -> str | None:
 
 
 def _normalize_capacity(value) -> str:
+    text = _clean_value(value).replace(",", "")
+    # Capacity cells sometimes contain labels such as "1000 seater" or
+    # "1000 seats" instead of a bare number. Extract the numeric capacity so
+    # those rows match questions like "1000 seater details".
+    numeric_match = re.search(r"\d+(?:\.\d+)?", text)
     numeric = pd.to_numeric(
-        pd.Series([_clean_value(value).replace(",", "")]),
+        numeric_match.group(0) if numeric_match else text,
         errors="coerce",
-    ).iloc[0]
+    )
     if pd.notna(numeric):
         return f"{float(numeric):g}"
-    return _clean_value(value).replace(",", "")
+    return text
 
 
 def _is_capacity_listing_question(question: str) -> bool:
@@ -429,15 +434,16 @@ def generate_chat_reply(
     context = "No project records were retrieved."
     sources = []
     retrieved = []
+    requested_capacity = _requested_seating_capacity(question)
+    is_capacity_listing = (
+        requested_capacity
+        and _is_capacity_listing_question(question)
+    )
 
     if isinstance(projects_df, pd.DataFrame) and not projects_df.empty:
         payload = _project_records_payload(projects_df)
         records = json.loads(payload)
-        requested_capacity = _requested_seating_capacity(question)
-        if (
-            requested_capacity
-            and _is_capacity_listing_question(question)
-        ):
+        if is_capacity_listing:
             answer = _capacity_listing_answer(
                 requested_capacity,
                 records,
@@ -498,6 +504,17 @@ def generate_chat_reply(
                 str(document.metadata.get("source", "Unknown project"))
                 for document in retrieved
             ))
+
+    # Do not load embeddings or the local LLM when the dashboard data itself
+    # is unavailable for a capacity-list question.
+    if is_capacity_listing:
+        answer = (
+            "Project data is not available to the assistant right now. "
+            "Please refresh the dashboard and try again."
+        )
+        if on_token:
+            on_token(answer)
+        return answer
 
     model_name = _setting(
         "TRANSFORMERS_MODEL",
