@@ -63,9 +63,10 @@ def _setting(name, default):
 
 
 def generate_chat_reply(messages, verified_data=None, on_token=None):
-    """Ask the locally running Ollama model for a chat response."""
+    """Ask the configured Ollama server or hosted API for a chat response."""
     host = _setting("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
     model = _setting("OLLAMA_MODEL", "qwen3:4b")
+    api_key = _setting("OLLAMA_API_KEY", "")
 
     conversation = [
         {"role": "system", "content": SYSTEM_INSTRUCTIONS}
@@ -88,8 +89,13 @@ def generate_chat_reply(messages, verified_data=None, on_token=None):
     if conversation[-1]["role"] == "user":
         conversation[-1]["content"] += "\n/no_think"
 
+    request_headers = {}
+    if api_key:
+        request_headers["Authorization"] = f"Bearer {api_key}"
+
     response = requests.post(
         f"{host}/api/chat",
+        headers=request_headers,
         json={
             "model": model,
             "messages": conversation,
