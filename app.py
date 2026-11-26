@@ -67,6 +67,24 @@ for key, default_value in (
             key
         ] = default_value
 
+# Apply chatbot navigation before the sidebar radio is created so Streamlit
+# sees the requested destination on the next rerun.
+chat_navigation_request = st.session_state.pop(
+    "chat_navigation_request",
+    None
+)
+if chat_navigation_request == "dashboard":
+    st.session_state["current_page"] = "dashboard"
+    st.session_state["main_navigation"] = "Dashboard"
+elif chat_navigation_request == "admin":
+    if str(st.session_state.get("role", "")).strip().casefold() == "admin":
+        st.session_state["current_page"] = "admin"
+        st.session_state["main_navigation"] = "Dashboard"
+elif chat_navigation_request == "users":
+    if str(st.session_state.get("role", "")).strip().casefold() == "admin":
+        st.session_state["current_page"] = "dashboard"
+        st.session_state["main_navigation"] = "Users"
+
 
 # ==========================================
 # LOGIN PAGE

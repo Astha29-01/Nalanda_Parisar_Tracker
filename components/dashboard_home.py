@@ -2,6 +2,7 @@ from io import BytesIO
 import importlib
 import subprocess
 import shutil
+import threading
 from contextlib import nullcontext
 import os
 from typing import Any
@@ -32,11 +33,15 @@ from reportlab.platypus import (
 )
 
 import plotly.graph_objects as go
-
+from agents.nalanda_agent import run_agent
+from agents.response_formatter import format_agent_response
 from components.account_center import (
     show_account_center
 )
 
+from components.nalanda_chatbot import (
+    show_floating_nalanda_chatbot
+)
 import json
 import importlib
 
@@ -61,6 +66,7 @@ st_folium = (
 )
 
 import re
+import time
 
 import base64
 import streamlit.components.v1 as components
@@ -82,7 +88,19 @@ from utils.formatting import get_base64_image
 
 
 from services.pdf_image_extractor import (
-    extract_pdf_images_if_updated
+    PDF_SOURCE_FILE,
+    extract_pdf_images_if_updated,
+    get_file_signature,
+    load_extraction_state,
+)
+from services.postgres_store import (
+    append_record as append_postgres_record,
+    delete_project_records as delete_postgres_project_records,
+    delete_record as delete_postgres_record,
+    postgres_enabled,
+    read_dataset as read_postgres_dataset,
+    replace_dataset as replace_postgres_dataset,
+    upsert_record as upsert_postgres_record,
 )
 DATA_FILE = (
     "data/raw/Data_Nalanda_Projects.xlsx"
@@ -405,7 +423,7 @@ def current_user_is_admin():
     ).strip().casefold()
 
     return user_role == "admin"
-    
+
 def require_admin():
     if not current_user_is_admin():
         st.error(
@@ -511,6 +529,34 @@ def record_delete_audit(
     record_type,
     record_details=""
 ):
+    if postgres_enabled():
+        deleted_by = str(
+            st.session_state.get(
+                "email",
+                st.session_state.get(
+                    "username",
+                    "Admin"
+                )
+            )
+        ).strip()
+        audit_record = {
+            "deleted_at": pd.Timestamp.now().isoformat(),
+            "deleted_by": deleted_by,
+            "action": str(action),
+            "division": str(division).strip(),
+            "ulb": str(ulb).strip(),
+            "seating_capacity_clean": float(capacity),
+            "record_type": str(record_type),
+            "record_details": str(record_details),
+        }
+        read_postgres_dataset(
+            "delete_audit",
+            DELETE_AUDIT_FILE,
+            DELETE_AUDIT_COLUMNS,
+        )
+        append_postgres_record("delete_audit", audit_record)
+        return
+
     DELETE_AUDIT_FILE.parent.mkdir(
         parents=True,
         exist_ok=True
@@ -1711,6 +1757,8 @@ def load_project_updates():
         "updated_at"
     ]
 
+    # Dashboard reads use the local mirror so a cold database connection
+    # cannot delay the initial page render. Edit paths mirror writes to both.
     if not PROJECT_UPDATES_FILE.exists():
         return pd.DataFrame(
             columns=update_columns
@@ -1903,6 +1951,12 @@ def save_project_update(
         index=False
     )
 
+    if postgres_enabled():
+        upsert_postgres_record(
+            "project_updates",
+            update_record,
+        )
+
 FINANCIAL_TRANSACTION_COLUMNS = [
     "transaction_id",
     "division",
@@ -1917,6 +1971,23 @@ FINANCIAL_TRANSACTION_COLUMNS = [
 
 
 def load_financial_transactions():
+    postgres_transactions = read_postgres_dataset(
+        "financial_transactions",
+        FINANCIAL_TRANSACTIONS_FILE,
+        FINANCIAL_TRANSACTION_COLUMNS,
+    )
+    if postgres_transactions is not None:
+        if not postgres_transactions.empty:
+            postgres_transactions["amount_lakhs"] = pd.to_numeric(
+                postgres_transactions["amount_lakhs"],
+                errors="coerce",
+            )
+            postgres_transactions["transaction_date"] = pd.to_datetime(
+                postgres_transactions["transaction_date"],
+                errors="coerce",
+            )
+        return postgres_transactions[FINANCIAL_TRANSACTION_COLUMNS]
+
     if not FINANCIAL_TRANSACTIONS_FILE.exists():
         return pd.DataFrame(
             columns=FINANCIAL_TRANSACTION_COLUMNS
@@ -2022,10 +2093,16 @@ def delete_financial_transaction(
         ].copy()
     )
 
-    remaining_transactions.to_csv(
-        FINANCIAL_TRANSACTIONS_FILE,
-        index=False
-    )
+    if postgres_enabled():
+        delete_postgres_record(
+            "financial_transactions",
+            f"transaction:{transaction_id}",
+        )
+    else:
+        remaining_transactions.to_csv(
+            FINANCIAL_TRANSACTIONS_FILE,
+            index=False
+        )
 
     record_delete_audit(
         action="Delete transaction",
@@ -2383,6 +2460,13 @@ def save_financial_transaction(
         "transaction_id": uuid4().hex,
     }
 
+    if postgres_enabled():
+        upsert_postgres_record(
+            "financial_transactions",
+            new_transaction,
+        )
+        return
+
     transactions_df = pd.concat(
         [
             transactions_df,
@@ -2441,6 +2525,14 @@ def save_project_admin_overrides(
         PROJECT_ADMIN_OVERRIDES_FILE,
         index=False
     )
+
+    if postgres_enabled():
+        replace_postgres_dataset(
+            "project_admin_overrides",
+            overrides_df,
+            PROJECT_ADMIN_OVERRIDE_COLUMNS,
+        )
+        return
 
 
 def get_admin_override_mask(
@@ -2621,9 +2713,20 @@ def save_project_admin_fields(
             ignore_index=True
         )
 
-    save_project_admin_overrides(
-        overrides_df
-    )
+    if postgres_enabled():
+        saved_record = (
+            overrides_df.loc[matching_index].to_dict()
+            if matching_mask.any()
+            else base_record
+        )
+        upsert_postgres_record(
+            "project_admin_overrides",
+            saved_record,
+        )
+    else:
+        save_project_admin_overrides(
+            overrides_df
+        )
 
     return True
 
@@ -3050,11 +3153,25 @@ def delete_project_admin_fields(
             index=matching_index
         )
 
-    save_project_admin_overrides(
-        overrides_df.reset_index(
-            drop=True
+    if postgres_enabled():
+        if has_remaining_values:
+            upsert_postgres_record(
+                "project_admin_overrides",
+                overrides_df.loc[matching_index].to_dict(),
+            )
+        else:
+            delete_postgres_project_records(
+                "project_admin_overrides",
+                division,
+                ulb,
+                capacity,
+            )
+    else:
+        save_project_admin_overrides(
+            overrides_df.reset_index(
+                drop=True
+            )
         )
-    )
 
     record_delete_audit(
         action=action_name,
@@ -3072,12 +3189,7 @@ def delete_project_admin_fields(
 
     return True
 
-@st.cache_data(
-    ttl=300,
-    max_entries=5,
-    show_spinner=False
-)
-def load_and_merge_data(file_modified_time):
+def _load_normalized_projects_from_excel():
     projects_df = pd.read_excel(
         DATA_FILE,
         sheet_name=0,
@@ -3651,8 +3763,55 @@ def load_and_merge_data(file_modified_time):
         lower=0
     )
 
+    return projects_df
+
+
+@st.cache_data(
+    ttl=300,
+    max_entries=5,
+    show_spinner=False
+)
+def load_and_merge_data(file_modified_time):
+    loader_started_at = time.perf_counter()
+
+    def log_loader_stage(stage_name):
+        stage_finished_at = time.perf_counter()
+        print(
+            "[performance] project loader "
+            f"{stage_name}: "
+            f"{stage_finished_at - loader_started_at:.3f}s elapsed"
+        )
+
+    # Excel is the source of truth for the base project list. PostgreSQL
+    # remains the store for edits and other added records, loaded below.
+    projects_df = _load_normalized_projects_from_excel()
+    log_loader_stage(
+        f"Excel base load ({len(projects_df)} rows)"
+    )
+
+    for column in [
+        "admin_sanction_date",
+        "tender_date",
+        "released_date",
+        "expenditure_date",
+        "work_order_date",
+        "actual_completion_date",
+        "current_completion_date",
+        "date_updated",
+    ]:
+        if column in projects_df.columns:
+            projects_df[column] = pd.to_datetime(
+                projects_df[column],
+                errors="coerce",
+                dayfirst=True,
+            )
+    log_loader_stage("project date parsing")
+
     project_updates_df = (
         load_project_updates()
+    )
+    log_loader_stage(
+        f"project updates read ({len(project_updates_df)} rows)"
     )
 
     if not project_updates_df.empty:
@@ -3830,6 +3989,9 @@ def load_and_merge_data(file_modified_time):
 
     admin_overrides_df = (
         load_project_admin_overrides()
+    )
+    log_loader_stage(
+        f"admin overrides read ({len(admin_overrides_df)} rows)"
     )
 
     if not admin_overrides_df.empty:
@@ -4044,6 +4206,9 @@ def load_and_merge_data(file_modified_time):
     deleted_projects_df = (
         load_deleted_projects()
     )
+    log_loader_stage(
+        f"deleted projects read ({len(deleted_projects_df)} rows)"
+    )
 
     if not deleted_projects_df.empty:
         deleted_project_keys = {
@@ -4077,6 +4242,7 @@ def load_and_merge_data(file_modified_time):
     projects_df = clean_dashboard_data(
         projects_df
     )
+    log_loader_stage("dashboard data cleanup")
 
     return projects_df
 
@@ -4349,7 +4515,12 @@ def display_value(value):
 
     return value_text
 
-def load_pdf_data():
+@st.cache_data(
+    ttl=300,
+    max_entries=2,
+    show_spinner=False
+)
+def load_pdf_data(file_modified_time_ns):
     pdf_data_path = Path(
         PDF_FILE
     )
@@ -7534,6 +7705,14 @@ def delete_project_update(
         index=False
     )
 
+    if postgres_enabled():
+        delete_postgres_project_records(
+            "project_updates",
+            division,
+            ulb,
+            capacity,
+        )
+
     record_delete_audit(
         action="Delete project update",
         division=division,
@@ -7575,12 +7754,20 @@ def delete_all_project_transactions(
             "No financial transactions were found."
         )
 
-    transactions_df.loc[
-        ~project_mask
-    ].to_csv(
-        FINANCIAL_TRANSACTIONS_FILE,
-        index=False
-    )
+    if postgres_enabled():
+        delete_postgres_project_records(
+            "financial_transactions",
+            division,
+            ulb,
+            capacity,
+        )
+    else:
+        transactions_df.loc[
+            ~project_mask
+        ].to_csv(
+            FINANCIAL_TRANSACTIONS_FILE,
+            index=False
+        )
 
     record_delete_audit(
         action="Delete project transactions",
@@ -7678,24 +7865,23 @@ def delete_project_from_dashboard(
     }
 
     deleted_df = pd.concat(
-        [
-            deleted_df,
-            pd.DataFrame(
-                [deleted_record]
-            )
-        ],
+        [deleted_df, pd.DataFrame([deleted_record])],
         ignore_index=True
     )
-
     DELETED_PROJECTS_FILE.parent.mkdir(
         parents=True,
         exist_ok=True
     )
-
     deleted_df.to_csv(
         DELETED_PROJECTS_FILE,
         index=False
     )
+
+    if postgres_enabled():
+        upsert_postgres_record(
+            "deleted_projects",
+            deleted_record,
+        )
 
     record_delete_audit(
         action="Delete project from dashboard",
@@ -11678,6 +11864,19 @@ def show_project_detail(
                 capacity
             )
 
+            if not project_images:
+                extraction_status = pdf_image_extraction_status()
+                if extraction_status.get("state") == "running":
+                    st.caption(
+                        "Project photos are being prepared in the background. "
+                        "They will appear after you refresh this project."
+                    )
+                elif extraction_status.get("state") == "failed":
+                    st.caption(
+                        "Project photos could not be prepared. "
+                        "Please contact an administrator."
+                    )
+
             photo_project_key = (
                 safe_folder_name(ulb)
                 + "_"
@@ -12381,6 +12580,14 @@ def save_project_insights_config(
         PROJECT_INSIGHTS_CONFIG_FILE
     )
 
+    if postgres_enabled():
+        replace_postgres_dataset(
+            "project_insights_config",
+            config_df,
+            PROJECT_INSIGHTS_CONFIG_COLUMNS,
+        )
+        return
+
 def apply_project_insight_order(
     projects_df,
     insight_type
@@ -12630,7 +12837,7 @@ def render_project_insights_admin_manager(
         ascending=True
     )
 
-    existing_options = []
+    existing_options = [""] * 5
 
     for _, configured_row in (
         existing_config.iterrows()
@@ -12660,129 +12867,65 @@ def render_project_insights_admin_manager(
             f"{display_value(configured_row.get('division'))}"
         )
 
-        if configured_option in project_options:
-            existing_options.append(
-                configured_option
-            )
-
-    selection_key = (
-        "project_insights_selection_"
-        f"{safe_folder_name(selected_insight_type)}"
-    )
-
-    selected_projects = st.multiselect(
-        "Select projects",
-        options=project_options,
-        default=existing_options,
-        key=selection_key,
-        help=(
-            "Select projects to add. "
-            "Deselect projects to remove them."
-        )
-    )
-
-    if selected_projects:
-        st.markdown(
-            "#### Display Order"
-        )
-
-        st.caption(
-            (
-                "Enter 1 for the first project, "
-                "2 for the second project, and so on."
-            )
-        )
-
-    ordered_projects = []
-
-    existing_order_map = {}
-
-    for _, configured_row in (
-        existing_config.iterrows()
-    ):
-        configured_capacity = pd.to_numeric(
-            pd.Series(
-                [
-                    configured_row.get(
-                        "seating_capacity_clean"
-                    )
-                ]
-            ),
-            errors="coerce"
-        ).iloc[0]
-
-        if pd.isna(configured_capacity):
-            continue
-
-        configured_option = (
-            f"{display_value(configured_row.get('ulb'))}"
-            " - "
-            f"{float(configured_capacity):g}"
-            " Seater"
-            " | "
-            f"{display_value(configured_row.get('division'))}"
-        )
-
         configured_order = pd.to_numeric(
             pd.Series(
-                [
-                    configured_row.get(
-                        "display_order"
-                    )
-                ]
+                [configured_row.get("display_order")]
             ),
-            errors="coerce"
+            errors="coerce",
         ).iloc[0]
 
-        if pd.notna(configured_order):
-            existing_order_map[
+        if (
+            configured_option in project_options
+            and pd.notna(configured_order)
+            and 1 <= int(configured_order) <= 5
+        ):
+            existing_options[int(configured_order) - 1] = (
                 configured_option
-            ] = int(configured_order)
-
-    for selection_index, project_option in (
-        enumerate(
-            selected_projects,
-            start=1
-        )
-    ):
-        default_order = (
-            existing_order_map.get(
-                project_option,
-                selection_index
             )
-        )
 
-        default_order = min(
-            max(
-                int(default_order),
-                1
-            ),
-            max(
-                len(selected_projects),
-                1
-            )
-        )
-
-        order_value = st.number_input(
-            project_option,
-            min_value=1,
-            max_value=max(
-                len(selected_projects),
-                1
-            ),
-            value=default_order,
-            step=1,
-            key=(
-                "project_insights_order_"
+    preference_labels = [
+        "1st preference",
+        "2nd preference",
+        "3rd preference",
+        "4th preference",
+        "5th preference",
+    ]
+    reset_preferences_pending = st.session_state.pop(
+        "project_insights_reset_preferences_pending",
+        None,
+    )
+    if reset_preferences_pending == selected_insight_type:
+        for preference_index in range(1, 6):
+            st.session_state.pop(
+                "project_insights_preference_"
                 f"{safe_folder_name(selected_insight_type)}_"
-                f"{safe_folder_name(project_option)}"
+                f"{preference_index}",
+                None,
             )
-        )
 
-        ordered_projects.append(
-            (
-                int(order_value),
-                project_option
+    preference_values = []
+
+    for preference_index, preference_label in enumerate(
+        preference_labels
+    ):
+        default_option = existing_options[preference_index]
+        preference_values.append(
+            st.selectbox(
+                preference_label,
+                options=[""] + project_options,
+                index=(
+                    [""] + project_options
+                ).index(default_option),
+                format_func=lambda option: (
+                    "Choose a project"
+                    if not option
+                    else option
+                ),
+                key=(
+                    "project_insights_preference_"
+                    f"{safe_folder_name(selected_insight_type)}_"
+                    f"{preference_index + 1}"
+                ),
             )
         )
 
@@ -12813,99 +12956,77 @@ def render_project_insights_admin_manager(
         )
 
     if save_configuration:
-        ordered_projects.sort(
-            key=lambda item: item[0]
-        )
-
         new_rows = []
+        selected_preferences = [
+            option
+            for option in preference_values
+            if option
+        ]
 
-        for display_order, (
-            _,
-            project_option
-        ) in enumerate(
-            ordered_projects,
-            start=1
-        ):
-            matching_project = (
-                project_options_df[
+        if len(selected_preferences) != len(set(selected_preferences)):
+            st.error(
+                "Choose a different project for each preference."
+            )
+        else:
+            for display_order, project_option in enumerate(
+                preference_values,
+                start=1
+            ):
+                if not project_option:
+                    continue
+
+                matching_project = (
                     project_options_df[
-                        "_project_option"
-                    ].eq(project_option)
-                ]
-            )
-
-            if matching_project.empty:
-                continue
-
-            selected_row = (
-                matching_project.iloc[0]
-            )
-
-            new_rows.append(
-                {
-                    "insight_type": (
-                        selected_insight_type
-                    ),
-                    "division": (
-                        selected_row.get(
-                            "division"
-                        )
-                    ),
-                    "ulb": (
-                        selected_row.get(
-                            "ulb"
-                        )
-                    ),
-                    "seating_capacity_clean": (
-                        selected_row.get(
-                            "seating_capacity_clean"
-                        )
-                    ),
-                    "display_order": (
-                        display_order
-                    )
-                }
-            )
-
-        remaining_config = config_df[
-            ~config_df[
-                "insight_type"
-            ].eq(selected_insight_type)
-        ].copy()
-
-        updated_config = pd.concat(
-            [
-                remaining_config,
-                pd.DataFrame(
-                    new_rows,
-                    columns=(
-                        PROJECT_INSIGHTS_CONFIG_COLUMNS
-                    )
+                        project_options_df[
+                            "_project_option"
+                        ].eq(project_option)
+                    ]
                 )
-            ],
-            ignore_index=True
-        )
 
-        save_project_insights_config(
-            updated_config
-        )
+                if matching_project.empty:
+                    continue
 
-        st.success(
-            (
-                f"{selected_insight_type} "
-                "projects updated successfully."
+                selected_row = matching_project.iloc[0]
+
+                new_rows.append(
+                    {
+                        "insight_type": selected_insight_type,
+                        "division": selected_row.get("division"),
+                        "ulb": selected_row.get("ulb"),
+                        "seating_capacity_clean": selected_row.get(
+                            "seating_capacity_clean"
+                        ),
+                        "display_order": display_order,
+                    }
+                )
+
+        if len(selected_preferences) == len(set(selected_preferences)):
+            remaining_config = config_df[
+                ~config_df["insight_type"].eq(selected_insight_type)
+            ].copy()
+
+            updated_config = pd.concat(
+                [
+                    remaining_config,
+                    pd.DataFrame(
+                        new_rows,
+                        columns=PROJECT_INSIGHTS_CONFIG_COLUMNS,
+                    ),
+                ],
+                ignore_index=True,
             )
-        )
 
-        st.session_state[
-            "project_insights_config_version"
-        ] = (
-            st.session_state.get(
-                "project_insights_config_version",
-                0
+            save_project_insights_config(updated_config)
+
+            st.success(
+                f"{selected_insight_type} projects updated successfully."
             )
-            + 1
-        )
+
+            st.session_state[
+                "project_insights_config_version"
+            ] = st.session_state.get(
+                "project_insights_config_version", 0
+            ) + 1
 
     if reset_configuration:
         updated_config = config_df[
@@ -12918,17 +13039,9 @@ def render_project_insights_admin_manager(
             updated_config
         )
 
-        st.success(
-            (
-                f"{selected_insight_type} has "
-                "been restored to automatic selection."
-            )
-        )
-
-        st.session_state.pop(
-            selection_key,
-            None
-        )
+        st.session_state[
+            "project_insights_reset_preferences_pending"
+        ] = selected_insight_type
 
         st.session_state[
             "project_insights_config_version"
@@ -12939,6 +13052,7 @@ def render_project_insights_admin_manager(
             )
             + 1
         )
+        st.rerun()
 
 def render_project_insights_content(
     active_insight_index,
@@ -13452,11 +13566,6 @@ def apply_dashboard_background():
     if not background_path.exists():
         return
 
-    encoded_background = get_file_base64(
-        str(background_path),
-        background_path.stat().st_mtime
-    )
-
     st.markdown(
         f"""
         <style>
@@ -13466,9 +13575,7 @@ def apply_dashboard_background():
                     rgba(244, 248, 252, 0.78),
                     rgba(244, 248, 252, 0.78)
                 ),
-                url(
-                    "data:image/png;base64,{encoded_background}"
-                ) !important;
+                url("app/static/dashboard_background.png") !important;
 
             background-size: stretch !important;
             background-position: center center !important;
@@ -13489,6 +13596,90 @@ def apply_dashboard_background():
         """,
         unsafe_allow_html=True
     )
+
+
+_PDF_EXTRACTION_LOCK = threading.Lock()
+_PDF_EXTRACTION_THREAD = None
+_PDF_EXTRACTION_STATUS = {
+    "state": "idle",
+    "signature": None,
+    "message": "",
+}
+
+
+def _run_pdf_image_extraction(project_df, signature):
+    global _PDF_EXTRACTION_STATUS
+
+    try:
+        result = extract_pdf_images_if_updated(project_df)
+        result_state = (
+            "failed"
+            if result.get("status") == "error"
+            else "complete"
+        )
+        result_message = str(result.get("message", ""))
+    except Exception as error:
+        result_state = "failed"
+        result_message = str(error)
+        print(f"Background PDF image extraction failed: {error}")
+
+    # Refresh cached image-directory listings after files are written, including
+    # when extraction only partially succeeds.
+    try:
+        get_project_images.clear()
+    except Exception:
+        pass
+
+    with _PDF_EXTRACTION_LOCK:
+        _PDF_EXTRACTION_STATUS = {
+            "state": result_state,
+            "signature": signature,
+            "message": result_message,
+        }
+
+
+def start_pdf_image_extraction(project_df):
+    """Prepare PDF photos off the main Streamlit render path."""
+    global _PDF_EXTRACTION_THREAD, _PDF_EXTRACTION_STATUS
+
+    signature = get_file_signature(PDF_SOURCE_FILE)
+    if signature is None:
+        return
+
+    saved_state = load_extraction_state()
+    if saved_state.get("pdf_signature") == signature:
+        return
+
+    with _PDF_EXTRACTION_LOCK:
+        if (
+            _PDF_EXTRACTION_THREAD is not None
+            and _PDF_EXTRACTION_THREAD.is_alive()
+        ):
+            return
+
+        if (
+            _PDF_EXTRACTION_STATUS.get("signature") == signature
+            and _PDF_EXTRACTION_STATUS.get("state") in {"complete", "failed"}
+        ):
+            return
+
+        _PDF_EXTRACTION_STATUS = {
+            "state": "running",
+            "signature": signature,
+            "message": "",
+        }
+        _PDF_EXTRACTION_THREAD = threading.Thread(
+            target=_run_pdf_image_extraction,
+            args=(project_df.copy(deep=True), signature),
+            name="nalanda-pdf-image-extraction",
+            daemon=True,
+        )
+        _PDF_EXTRACTION_THREAD.start()
+
+
+def pdf_image_extraction_status():
+    with _PDF_EXTRACTION_LOCK:
+        return dict(_PDF_EXTRACTION_STATUS)
 
 def create_chhattisgarh_folium_map(
     project_df
@@ -14956,7 +15147,101 @@ def get_file_base64(
         path.read_bytes()
     ).decode("utf-8")
 
+def show_nalanda_ai_assistant():
+    apply_dashboard_background()
+
+    header_left, header_right = st.columns(
+        [5,1],
+        gap = "small",
+        vertical_alignment = "center"
+    )
+
+    with header_left:
+        st.title("Nalanda AI Assistant")
+
+    with header_right:
+        if st.button(
+            "← Dashboard",
+            key="close_nalanda_ai_assistant",
+            width = "stretch"
+        ):
+            st.session_state["show_nalanda_ai_assistant"] = False
+            st.rerun()
+
+    st.write(
+        "Ask questions about project progress, financial details, "
+        "project delays, and recovery plans."
+    )
+
+    with st.expander("Example questions"):
+        st.markdown(
+            """
+-What is the physical progress of Janjgir Naila?
+-What is the expenditure of Janjgir Naila?
+-Why is Janjgir Naila delayed?
+-Show all delayed projects
+            """
+        )
+
+    if "nalanda_chat_history" not in st.session_state:
+        st.session_state["nalanda_chat_history"] = []
+
+    for message in st.session_state["nalanda_chat_history"]:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+
+    user_question = st.chat_input(
+        "Ask a question about Nalanda projects",
+        key = "nalanda_agent_chat_input"
+    )
+
+    if user_question:
+        st.session_state["nalanda_chat_history"].append({
+            "role": "user",
+            "content": user_question
+        })
+
+        with st.chat_message("user"):
+            st.markdown(user_question)
+
+        with st.chat_message("assistant"):
+            with st.spinner(
+                "Searching Nalanda project data..."
+            ):
+                try:
+                    result = run_agent(user_question)
+                    answer = format_agent_response(result)
+
+                except Exception as error:
+                    answer = (
+                        "I could not process the question. "
+                        f"Technical details: {error}"
+                    )
+
+            st.markdown(answer)
+
+        st.session_state["nalanda_chat_history"].append({
+            "role": "assistant",
+            "content": answer
+        })
+
+    if st.session_state["nalanda_chat_history"]:
+        if st.button(
+            "Clear conversation",
+            key = "clear_nalanda_chat"
+        ):
+            st.session_state["nalanda_chat_history"] = []
+            st.rerun()
+
 def show_dashboard_home():
+    dashboard_started_at = time.perf_counter()
+    # if st.session_state.get(
+    #     "show_nalanda_ai_assistant",
+    #     False
+    # ):
+    #     show_nalanda_ai_assistant()
+    #     return
+    
     apply_dashboard_background()
     data_file_modified_time = os.path.getmtime(
         DATA_FILE
@@ -14964,6 +15249,12 @@ def show_dashboard_home():
 
     raw_df = load_and_merge_data(
         data_file_modified_time
+    )
+    project_data_loaded_at = time.perf_counter()
+    print(
+        "[performance] dashboard project data loaded: "
+        f"{project_data_loaded_at - dashboard_started_at:.3f}s "
+        f"({len(raw_df)} rows)"
     )
     
     st.session_state[
@@ -14978,13 +15269,19 @@ def show_dashboard_home():
             "project_table_dialog_open"
         ] = False
 
-    extraction_result = (
-        extract_pdf_images_if_updated(
-            raw_df
-        )
+    pdf_data_path = Path(PDF_FILE)
+    pdf_modified_time_ns = (
+        pdf_data_path.stat().st_mtime_ns
+        if pdf_data_path.exists()
+        else None
     )
-    
-    pdf_df = load_pdf_data()
+    pdf_df = load_pdf_data(pdf_modified_time_ns)
+    pdf_data_loaded_at = time.perf_counter()
+    print(
+        "[performance] dashboard PDF data loaded: "
+        f"{pdf_data_loaded_at - project_data_loaded_at:.3f}s "
+        f"({len(pdf_df)} rows)"
+    )
 
     selected_project = st.session_state.get(
         "selected_project"
@@ -15182,46 +15479,9 @@ def show_dashboard_home():
                 table_df=pending_table_df
             )
 
-    banner_base64 = get_base64_image(
-        HEADER_IMAGE
-    )
+    banner_image_url = "app/static/Designer_4.png"
 
-    cg_logo_base64 = get_base64_image(
-        CHHATTISGARH_LOGO
-    )
-
-    banner_suffix = (
-        Path(HEADER_IMAGE)
-        .suffix
-        .lower()
-    )
-
-    banner_mime_type = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp"
-    }.get(
-        banner_suffix,
-        "image/png"
-    )
-
-    logo_suffix = (
-        Path(CHHATTISGARH_LOGO)
-        .suffix
-        .lower()
-    )
-
-    logo_mime_type = {
-        ".png": "image/png",
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".webp": "image/webp"
-    }.get(
-        logo_suffix,
-        "image/webp"
-    )
-
+    cg_logo_image_url = "app/static/cg_logo.webp"
 
     # ==========================================
     # SHARED DASHBOARD COLUMN LAYOUT
@@ -15722,11 +15982,11 @@ def show_dashboard_home():
                 '<div class="dashboard-banner-combined">'
 
                 f'<img class="dashboard-banner-picture" '
-                f'src="data:{banner_mime_type};base64,{banner_base64}" '
+                f'src="{banner_image_url}" '
                 'alt="Nalanda Parisar banner">'
 
                 f'<img class="dashboard-cg-logo" '
-                f'src="data:{logo_mime_type};base64,{cg_logo_base64}" '
+                f'src="{cg_logo_image_url}" '
                 'alt="Chhattisgarh logo">'
 
                 '<div class="dashboard-banner-government-text">'
@@ -16511,26 +16771,6 @@ def show_dashboard_home():
         # ------------------------------------------
         # CHHATTISGARH MAP
         # ------------------------------------------
-        map_image_base64 = get_file_base64(
-            CHHATTISGARH_MAP_IMAGE,
-            os.path.getmtime(
-                CHHATTISGARH_MAP_IMAGE
-            )
-        )
-
-        st.markdown(
-            f"""
-            <div
-                class="dashboard-map-image-data"
-                style="
-                    --dashboard-map-image:
-                    url('data:image/png;base64,{map_image_base64}');
-                "
-            ></div>
-            """,
-            unsafe_allow_html=True
-        )
-
         small_map_coordinate_df = (
             raw_df[
                 [
@@ -17336,3 +17576,16 @@ def show_dashboard_home():
                     bottom_panel_height
                 )
             )
+
+    show_floating_nalanda_chatbot()
+
+    # Photo extraction used to block the first dashboard render. Start it only
+    # after the dashboard content is ready, and let it run outside Streamlit's
+    # script thread.
+    start_pdf_image_extraction(raw_df)
+    dashboard_finished_at = time.perf_counter()
+    print(
+        "[performance] dashboard render completed: "
+        f"total={dashboard_finished_at - dashboard_started_at:.3f}s, "
+        f"after_data_load={dashboard_finished_at - pdf_data_loaded_at:.3f}s"
+    )

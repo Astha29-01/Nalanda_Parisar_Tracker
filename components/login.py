@@ -744,7 +744,9 @@ def login_page():
                 )
 
                 if login_btn:
+                    login_started_at = time.perf_counter()
                     users = load_users()
+                    users_loaded_at = time.perf_counter()
 
                     matching_user = users[
                         users["username"]
@@ -789,6 +791,7 @@ def login_page():
                             )
 
                         else:
+                            password_verified_at = time.perf_counter()
                             logged_in_username = str(
                                 user_row.get(
                                     "username",
@@ -834,6 +837,15 @@ def login_page():
                                 email=logged_in_email,
                                 role=logged_in_role,
                                 login_status="Successful"
+                            )
+
+                            audit_logged_at = time.perf_counter()
+                            print(
+                                "[performance] login timings: "
+                                f"load_users={users_loaded_at - login_started_at:.3f}s, "
+                                f"password_verify={password_verified_at - users_loaded_at:.3f}s, "
+                                f"record_login={audit_logged_at - password_verified_at:.3f}s, "
+                                f"total={audit_logged_at - login_started_at:.3f}s"
                             )
 
                             st.rerun()

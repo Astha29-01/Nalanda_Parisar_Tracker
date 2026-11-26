@@ -5,7 +5,6 @@ import re
 from io import BytesIO
 from pathlib import Path
 
-import fitz
 import pandas as pd
 
 from PIL import Image
@@ -33,6 +32,14 @@ SUPPORTED_IMAGE_EXTENSIONS = {
 MINIMUM_IMAGE_WIDTH = 350
 MINIMUM_IMAGE_HEIGHT = 220
 MINIMUM_IMAGE_AREA = 100000
+
+
+def _load_fitz():
+    # PyMuPDF is only needed while extracting photos. Keep it off the normal
+    # login and dashboard import path.
+    import fitz
+
+    return fitz
 
 
 def normalize_project_name(value):
@@ -476,6 +483,7 @@ def extract_embedded_images_from_page(
     project,
     extraction_summary
 ):
+    fitz = _load_fitz()
     image_directory = (
         get_project_image_directory(
             project["ulb"],
@@ -668,6 +676,7 @@ def render_page_as_fallback_image(
     project,
     extraction_summary
 ):
+    fitz = _load_fitz()
     image_directory = (
         get_project_image_directory(
             project["ulb"],
@@ -959,6 +968,7 @@ def extract_pdf_images_if_updated(
     project_df,
     pdf_path=PDF_SOURCE_FILE
 ):
+    fitz = _load_fitz()
     pdf_path = Path(
         pdf_path
     )

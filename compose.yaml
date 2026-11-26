@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: nalanda-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nalanda
+      POSTGRES_USER: nalanda
+      POSTGRES_PASSWORD: ${NALANDA_DB_PASSWORD:-nalanda-local-dev}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - nalanda_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nalanda -d nalanda"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  nalanda_postgres_data:

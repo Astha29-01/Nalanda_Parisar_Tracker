@@ -15,10 +15,15 @@ def load_css(css_file):
     )
 
 
-def get_base64_image(image_path):
-
+@st.cache_data(show_spinner=False, max_entries=16)
+def _cached_base64_image(image_path, modified_time_ns):
+    # Include the file timestamp in the cache key so replacing an image
+    # refreshes it on the next app rerun.
     with open(image_path, "rb") as image:
+        return base64.b64encode(image.read()).decode("utf-8")
 
-        return base64.b64encode(
-            image.read()
-        ).decode("utf-8")
+
+def get_base64_image(image_path):
+    path = Path(image_path)
+    modified_time_ns = path.stat().st_mtime_ns
+    return _cached_base64_image(str(path), modified_time_ns)
