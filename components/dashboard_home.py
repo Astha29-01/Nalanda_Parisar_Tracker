@@ -15570,7 +15570,7 @@ def show_dashboard_home():
 
     type_filtered_df = division_filtered_df.copy()
 
-    if selected_ulb_type_value != "All":
+    if selected_ulb_type_value not in (None, "All"):
         type_filtered_df = type_filtered_df[
             type_filtered_df["ulb_type"]
             == selected_ulb_type_value
