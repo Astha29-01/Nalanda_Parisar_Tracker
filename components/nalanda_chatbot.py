@@ -328,10 +328,11 @@ def generate_chat_opening_greeting():
     """Create a fresh welcome message when the user opens the assistant."""
     greeting_prompt = (
         "The user just opened the Nalanda project dashboard assistant. "
-        "Write a new, friendly greeting in one or two short sentences. "
-        "Invite them to ask about project progress, finances, delays, or "
-        "recovery plans. Do not claim to have checked any project data. "
-        "Avoid repeating the exact wording of earlier greetings."
+        "Write one short, natural, conversational greeting, as if welcoming "
+        "a colleague. Keep it warm and lightly casual, not formal or scripted. "
+        "Invite the user to ask whatever they need, but do not list dashboard "
+        "features or claim to have checked project data. Vary the wording and "
+        "opening from earlier greetings; do not copy sample phrases verbatim."
     )
     messages = [
         *st.session_state.get("nalanda_chat_history", [])[-6:],
@@ -347,10 +348,18 @@ def generate_chat_opening_greeting():
         return greeting
 
     fallback_greetings = (
-        "Welcome back! What would you like to know about Nalanda projects today?",
-        "Hi! I’m ready to help with project progress, finances, delays, or recovery plans.",
-        "Hello! Which Nalanda project or dashboard detail can I help you find?",
-        "Good to see you. Ask me about construction progress, project finances, or delays.",
+        "Hey there! What would you like to take a look at today?",
+        "Good to see you! What’s on your mind?",
+        "Hi! What can I help you find in the dashboard?",
+        "Hello again! Which project are you curious about?",
+        "Welcome! Where would you like to start?",
+        "Hey! What should we look into together?",
+        "Hi there! What brings you by today?",
+        "Ready when you are—what would you like to explore?",
+        "Hello! Is there something on the dashboard I can help with?",
+        "Good day! What would you like to check today?",
+        "Hey there! What would make your work easier right now?",
+        "Welcome back! What would you like to ask?",
     )
     previous_greetings = {
         str(message.get("content", "")).strip()
