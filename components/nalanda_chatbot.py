@@ -529,11 +529,15 @@ def show_chat_panel():
                         streamed_reply = []
                         response_placeholder = st.empty()
 
-                        def display_reply_token(token):
-                            streamed_reply.append(token)
-                            response_placeholder.markdown("".join(streamed_reply))
+                        def display_reply_token(reply_text):
+                            # The local Transformers path streams the complete
+                            # current answer; deterministic paths send it once.
+                            streamed_reply[:] = [reply_text]
+                            response_placeholder.markdown(reply_text)
 
-                        with st.spinner("Nalanda Assistant is thinking..."):
+                        with st.spinner(
+                            "Loading the local assistant if needed, then answering..."
+                        ):
                             answer, navigation_target = process_chatbot_question(
                                 cleaned_question,
                                 on_token=display_reply_token,

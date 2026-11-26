@@ -224,7 +224,13 @@ def _get_local_transformer_model(model_name: str):
     return tokenizer, model, device, torch
 
 
-def _generate_local_transformer_answer(model_messages, model_name: str) -> str:
+def _generate_local_transformer_answer(
+    model_messages,
+    model_name: str,
+    on_token=None,
+) -> str:
+    from transformers import TextIteratorStreamer
+
     tokenizer, model, device, torch = _get_local_transformer_model(model_name)
     model_inputs = tokenizer.apply_chat_template(
         model_messages,
@@ -239,17 +245,46 @@ def _generate_local_transformer_answer(model_messages, model_name: str) -> str:
         for key, value in model_inputs.items()
     }
 
-    with _MODEL_GENERATION_LOCK, torch.inference_mode():
-        generated = model.generate(
-            **model_inputs,
-            max_new_tokens=128,
-            do_sample=False,
-            pad_token_id=tokenizer.eos_token_id,
-        )
+    streamer = TextIteratorStreamer(
+        tokenizer,
+        skip_prompt=True,
+        skip_special_tokens=True,
+        timeout=180,
+    )
+    generation_errors = []
 
-    prompt_length = model_inputs["input_ids"].shape[-1]
-    new_tokens = generated[0][prompt_length:]
-    return tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
+    def run_generation():
+        try:
+            with _MODEL_GENERATION_LOCK, torch.inference_mode():
+                model.generate(
+                    **model_inputs,
+                    streamer=streamer,
+                    max_new_tokens=128,
+                    do_sample=False,
+                    pad_token_id=tokenizer.eos_token_id,
+                    use_cache=True,
+                )
+        except Exception as error:
+            generation_errors.append(error)
+            streamer.end()
+
+    generation_thread = threading.Thread(
+        target=run_generation,
+        name="nalanda-transformer-generation",
+        daemon=True,
+    )
+    generation_thread.start()
+
+    output_parts = []
+    for text_part in streamer:
+        output_parts.append(text_part)
+        if on_token:
+            on_token("".join(output_parts))
+    generation_thread.join()
+
+    if generation_errors:
+        raise generation_errors[0]
+    return "".join(output_parts).strip()
 
 
 def _get_question(messages: list[dict]) -> str:
@@ -541,6 +576,7 @@ def generate_chat_reply(
     answer = _generate_local_transformer_answer(
         model_messages,
         model_name,
+        on_token=on_token,
     )
 
     if _contains_internal_narration(answer):

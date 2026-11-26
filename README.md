@@ -24,10 +24,13 @@ $env:TRANSFORMERS_ENABLED = "true"
 streamlit run app.py
 ```
 
-On first use, the selected model (`Qwen/Qwen3-0.6B` by default) downloads from
-Hugging Face and is cached on that computer. Set `TRANSFORMERS_MODEL` to use a
-different compatible model. Do not enable local generation on Streamlit Cloud;
-its app process does not have enough memory for these model weights.
+For a demo, run `.\run_ai_prototype.ps1` from PowerShell. It installs the
+optional dependencies if needed, enables local generation, and uses
+`Qwen/Qwen3-1.7B` unless `TRANSFORMERS_MODEL` is already set. The model downloads
+on its first use and is cached on that computer. Use `Qwen/Qwen3-0.6B` if the
+computer cannot comfortably load the 1.7B model. Do not enable local generation
+on Streamlit Cloud; its app process does not have enough memory for these model
+weights.
 
 ## PostgreSQL for editable project records
 
