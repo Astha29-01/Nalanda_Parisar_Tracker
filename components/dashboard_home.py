@@ -11020,23 +11020,40 @@ def show_project_detail(
         with st.container(
             key="project_detail_header_row"
         ):
-            (
-                header_back,
-                header_title,
-                header_manage,
-                header_download,
-                header_home
-            ) = st.columns(
-                [
-                    1,
-                    5.8,
-                    1.25,
-                    1.15,
-                    1
-                ],
-                gap="small",
-                vertical_alignment="center"
-            )
+            if can_edit_project_data:
+                (
+                    header_back,
+                    header_title,
+                    header_manage,
+                    header_download,
+                    header_home
+                ) = st.columns(
+                    [
+                        1,
+                        5.8,
+                        1.25,
+                        1.15,
+                        1
+                    ],
+                    gap="small",
+                    vertical_alignment="center"
+                )
+            else:
+                (
+                    header_back,
+                    header_title,
+                    header_download,
+                    header_home
+                ) = st.columns(
+                    [
+                        1,
+                        7.05,
+                        1.15,
+                        1
+                    ],
+                    gap="small",
+                    vertical_alignment="center"
+                )
 
             with header_back:
                 if st.button(
@@ -11109,8 +11126,8 @@ def show_project_detail(
                     unsafe_allow_html=True
                 )
                 
-            with header_manage:
-                if can_edit_project_data:
+            if can_edit_project_data:
+                with header_manage:
                     if st.button(
                         management_button_label,
                         key="open_project_management_menu",
