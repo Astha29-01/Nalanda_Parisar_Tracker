@@ -1,21 +1,33 @@
 # Nalanda_Webpage
 
-## Local AI chatbot setup
+## Chatbot setup
 
-The chatbot uses LangChain RAG and the local Hugging Face Transformers model
-`Qwen/Qwen3-0.6B` for text generation. It does not call Ollama or a hosted
-inference API. Install the project dependencies and start Streamlit:
+The deployed Streamlit app retrieves project records directly and formats
+answers without loading ML weights. This keeps the public app within its memory
+limit. Local Transformers generation is optional and should only be enabled on
+a computer with enough memory. It does not call Ollama or a hosted inference
+API.
+
+For the normal app, install the lightweight dependencies and run:
 
 ```powershell
 python -m pip install -r requirements.txt
 streamlit run app.py
 ```
 
-On first use, Transformers downloads the public model weights from Hugging
-Face and caches them on this computer. The RAG embedding model is also
-downloaded and cached on first use. Afterward, inference runs locally. To use a
-different compatible Hugging Face model, set `TRANSFORMERS_MODEL` in the
-environment or `.streamlit/secrets.toml`.
+To enable local Transformers generation on a capable PC, install the optional
+dependencies and set the flag before starting Streamlit:
+
+```powershell
+python -m pip install -r requirements-local-ai.txt
+$env:TRANSFORMERS_ENABLED = "true"
+streamlit run app.py
+```
+
+On first use, the selected model (`Qwen/Qwen3-0.6B` by default) downloads from
+Hugging Face and is cached on that computer. Set `TRANSFORMERS_MODEL` to use a
+different compatible model. Do not enable local generation on Streamlit Cloud;
+its app process does not have enough memory for these model weights.
 
 ## PostgreSQL for editable project records
 

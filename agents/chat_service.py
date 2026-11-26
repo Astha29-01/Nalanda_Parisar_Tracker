@@ -1,4 +1,4 @@
-"""Local LangChain RAG service for Nalanda project questions."""
+"""Lightweight project retrieval with optional local Transformers generation."""
 
 from __future__ import annotations
 
@@ -6,15 +6,9 @@ import json
 import os
 import re
 import threading
-from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from langchain_core.documents import Document
-from langchain_core.messages import AIMessage, HumanMessage
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.vectorstores import InMemoryVectorStore
-from langchain_huggingface import HuggingFaceEmbeddings
 
 
 SYSTEM_INSTRUCTIONS = """
@@ -67,10 +61,8 @@ PROJECT_FIELDS = {
     "current_completion_date": "Expected or current completion date",
 }
 
-EMBEDDING_MODEL_DEFAULT = "sentence-transformers/all-MiniLM-L6-v2"
 TRANSFORMERS_MODEL_DEFAULT = "Qwen/Qwen3-0.6B"
 _MODEL_GENERATION_LOCK = threading.Lock()
-_EMBEDDING_QUERY_LOCK = threading.Lock()
 
 
 def _setting(name: str, default: str) -> str:
@@ -105,8 +97,10 @@ def _clean_value(value) -> str:
     return "" if text.casefold() in {"", "nan", "none", "nat", "<na>"} else text
 
 
-def _huggingface_hub_cache_dir() -> Path:
+def _huggingface_hub_cache_dir():
     """Use one stable Hugging Face cache across virtual environments/reruns."""
+    from pathlib import Path
+
     configured_hub_cache = os.getenv("HF_HUB_CACHE", "").strip()
     if configured_hub_cache:
         cache_dir = Path(configured_hub_cache).expanduser()
@@ -187,38 +181,10 @@ def _project_records_payload(projects_df: pd.DataFrame) -> str:
 
 
 @st.cache_resource(show_spinner=False, max_entries=2)
-def _get_embeddings(model_name: str):
-    return HuggingFaceEmbeddings(
-        model_name=model_name,
-        model_kwargs={"device": "cpu"},
-        encode_kwargs={"normalize_embeddings": True},
-    )
-
-
-@st.cache_resource(show_spinner=False, max_entries=2)
-def _get_vector_store(records_payload: str, embedding_model: str):
-    records = json.loads(records_payload)
-    if not records:
-        return None
-
-    documents = [
-        Document(
-            id=record["id"],
-            page_content=record["page_content"],
-            metadata=record["metadata"],
-        )
-        for record in records
-    ]
-    vector_store = InMemoryVectorStore(
-        embedding=_get_embeddings(embedding_model)
-    )
-    vector_store.add_documents(documents=documents)
-    return vector_store
-
-
-@st.cache_resource(show_spinner=False, max_entries=2)
 def _get_local_transformer_model(model_name: str):
     """Load one shared local Transformers model for all Streamlit sessions."""
+    from pathlib import Path
+
     import torch
     from huggingface_hub import snapshot_download
     from huggingface_hub.errors import LocalEntryNotFoundError
@@ -250,7 +216,7 @@ def _get_local_transformer_model(model_name: str):
     )
     model = AutoModelForCausalLM.from_pretrained(
         str(model_path),
-        torch_dtype=model_dtype,
+        dtype=model_dtype,
         local_files_only=True,
     )
     model.to(device)
@@ -316,7 +282,7 @@ def _contains_internal_narration(answer: str) -> bool:
     return any(marker in normalized for marker in markers)
 
 
-def _get_history(messages: list[dict]):
+def _history_messages(messages: list[dict]) -> list[dict]:
     history = []
     prior_messages = messages[:-1] if messages else []
     for message in prior_messages[-6:]:
@@ -324,9 +290,9 @@ def _get_history(messages: list[dict]):
         if not isinstance(content, str) or not content.strip():
             continue
         if message.get("role") == "user":
-            history.append(HumanMessage(content=content))
+            history.append({"role": "user", "content": content})
         elif message.get("role") == "assistant":
-            history.append(AIMessage(content=content))
+            history.append({"role": "assistant", "content": content})
     return history
 
 
@@ -412,13 +378,91 @@ def _capacity_listing_answer(
     )
 
 
-def _format_context(documents: list[Document]) -> str:
+def _retrieve_records(records: list[dict], question: str, limit: int = 5):
+    """Retrieve a few matching rows with lightweight lexical scoring."""
+    if _is_broad_delayed_projects_question(question):
+        delayed_records = [
+            record for record in records
+            if record["metadata"].get("is_delayed")
+        ]
+        if delayed_records:
+            return delayed_records[:limit]
+
+    stop_words = {
+        "a", "an", "and", "are", "do", "does", "for", "give", "how",
+        "i", "in", "is", "me", "of", "on", "please", "show", "tell",
+        "the", "to", "what", "which", "with", "project", "details",
+        "detail", "about", "current", "status",
+    }
+    terms = [
+        token for token in re.findall(r"[a-z0-9]+", question.casefold())
+        if token not in stop_words and len(token) > 1
+    ]
+    ranked = []
+    for record in records:
+        metadata = record["metadata"]
+        haystack = " ".join((
+            str(metadata.get("source", "")),
+            str(metadata.get("ulb", "")),
+            record.get("page_content", ""),
+        )).casefold()
+        score = sum(1 for term in terms if term in haystack)
+        if score:
+            ranked.append((score, record))
+
+    ranked.sort(key=lambda item: (-item[0], item[1]["metadata"].get("source", "")))
+    return [record for _, record in ranked[:limit]]
+
+
+def _format_context(records: list[dict]) -> str:
     return "\n\n---\n\n".join(
-        f"Source project: {document.metadata.get('source', 'Unknown project')}\n"
-        f"Division: {document.metadata.get('division', 'Not available')}\n"
-        f"{document.page_content}"
-        for document in documents
+        f"Source project: {record['metadata'].get('source', 'Unknown project')}\n"
+        f"Division: {record['metadata'].get('division', 'Not available')}\n"
+        f"{record['page_content']}"
+        for record in records
     )
+
+
+def _format_record_answer(question: str, records: list[dict]) -> str:
+    if not records:
+        return (
+            "I couldn’t find a matching project in the current dashboard data. "
+            "Try including its ULB name or seating capacity."
+        )
+
+    query = question.casefold()
+    requested_labels = []
+    field_terms = {
+        "progress": ("progress", "completion"),
+        "finance": ("financial", "finance", "sanction", "fund", "amount", "spent", "expenditure", "issued", "released"),
+        "timeline": ("timeline", "time", "duration", "date", "deadline"),
+        "delay": ("delay", "delayed", "recovery", "backup", "reason"),
+        "status": ("status", "work status"),
+    }
+    for label, terms in field_terms.items():
+        if any(term in query for term in terms):
+            requested_labels.append(label)
+
+    formatted = []
+    for record in records:
+        lines = record["page_content"].splitlines()
+        if requested_labels:
+            matching_lines = [
+                line for line in lines
+                if any(
+                    term in line.casefold()
+                    for label in requested_labels
+                    for term in field_terms[label]
+                )
+            ]
+            if matching_lines:
+                lines = matching_lines
+        formatted.append(
+            f"**{record['metadata'].get('source', 'Project')}**\n"
+            + "\n".join(f"- {line}" for line in lines)
+        )
+    intro = "Here are the matching project records:"
+    return intro + "\n\n" + "\n\n".join(formatted)
 
 
 def generate_chat_reply(
@@ -426,92 +470,40 @@ def generate_chat_reply(
     projects_df: pd.DataFrame | None = None,
     on_token=None,
 ) -> str:
-    """Use LangChain RAG and a local Hugging Face Transformers model."""
+    """Retrieve project rows and optionally generate locally with Transformers."""
     question = _get_question(messages)
     if not question:
         return "Please enter a question."
 
-    context = "No project records were retrieved."
-    sources = []
-    retrieved = []
+    records = []
+    if isinstance(projects_df, pd.DataFrame) and not projects_df.empty:
+        records = json.loads(_project_records_payload(projects_df))
+
     requested_capacity = _requested_seating_capacity(question)
     is_capacity_listing = (
         requested_capacity
         and _is_capacity_listing_question(question)
     )
-
-    if isinstance(projects_df, pd.DataFrame) and not projects_df.empty:
-        payload = _project_records_payload(projects_df)
-        records = json.loads(payload)
-        if is_capacity_listing:
-            answer = _capacity_listing_answer(
-                requested_capacity,
-                records,
-            )
-            if on_token:
-                on_token(answer)
-            return answer
-
-        embedding_model = _setting(
-            "RAG_EMBEDDING_MODEL",
-            EMBEDDING_MODEL_DEFAULT,
-        )
-        vector_store = _get_vector_store(payload, embedding_model)
-
-        if vector_store is not None:
-            if _is_broad_delayed_projects_question(question):
-                records = json.loads(payload)
-                retrieved = [
-                    Document(
-                        id=record["id"],
-                        page_content=record["page_content"],
-                        metadata=record["metadata"],
-                    )
-                    for record in records
-                    if record["metadata"].get("is_delayed")
-                ]
-                if not retrieved:
-                    with _EMBEDDING_QUERY_LOCK:
-                        retrieved = vector_store.similarity_search(
-                            "project completion status delay recovery plan",
-                            k=5,
-                        )
-            else:
-                capacity_matches = []
-                if requested_capacity:
-                    capacity_matches = [
-                        Document(
-                            id=record["id"],
-                            page_content=record["page_content"],
-                            metadata=record["metadata"],
-                        )
-                        for record in records
-                        if record["metadata"].get("seating_capacity")
-                        == requested_capacity
-                    ]
-
-                if capacity_matches:
-                    retrieved = capacity_matches
-                else:
-                    with _EMBEDDING_QUERY_LOCK:
-                        retrieved = vector_store.similarity_search(
-                            question,
-                            k=5,
-                        )
-
-            context = _format_context(retrieved)
-            sources = list(dict.fromkeys(
-                str(document.metadata.get("source", "Unknown project"))
-                for document in retrieved
-            ))
-
-    # Do not load embeddings or the local LLM when the dashboard data itself
-    # is unavailable for a capacity-list question.
     if is_capacity_listing:
-        answer = (
-            "Project data is not available to the assistant right now. "
-            "Please refresh the dashboard and try again."
+        answer = _capacity_listing_answer(
+            requested_capacity,
+            records,
         )
+        if on_token:
+            on_token(answer)
+        return answer
+
+    retrieved = _retrieve_records(records, question)
+    context = _format_context(retrieved) if retrieved else "No matching project records were found."
+
+    # The public Streamlit Cloud instance should not load multi-hundred-MB
+    # model/embedding weights. It answers directly from dashboard data. Set
+    # TRANSFORMERS_ENABLED=true only on a machine with adequate RAM.
+    transformers_enabled = _setting("TRANSFORMERS_ENABLED", "false").casefold() in {
+        "1", "true", "yes", "on"
+    }
+    if not transformers_enabled:
+        answer = _format_record_answer(question, retrieved)
         if on_token:
             on_token(answer)
         return answer
@@ -520,32 +512,30 @@ def generate_chat_reply(
         "TRANSFORMERS_MODEL",
         TRANSFORMERS_MODEL_DEFAULT,
     )
+    from langchain_core.messages import AIMessage, HumanMessage
+    from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
+    history = []
+    for message in _history_messages(messages):
+        if message["role"] == "user":
+            history.append(HumanMessage(content=message["content"]))
+        else:
+            history.append(AIMessage(content=message["content"]))
     prompt = ChatPromptTemplate.from_messages([
         ("system", SYSTEM_INSTRUCTIONS),
         MessagesPlaceholder(variable_name="history"),
-        (
-            "human",
-            "Question: {question}\n\n"
-            "Retrieved project records (use these as the only source for facts):\n"
-            "{context}",
-        ),
+        ("human", "Question: {question}\n\n"
+         "Retrieved project records (use these as the only source for facts):\n"
+         "{context}"),
     ])
     langchain_messages = prompt.format_messages(
-        history=_get_history(messages),
+        history=history,
         question=question,
         context=context,
     )
-    message_roles = {
-        "system": "system",
-        "human": "user",
-        "ai": "assistant",
-    }
+    roles = {"system": "system", "human": "user", "ai": "assistant"}
     model_messages = [
-        {
-            "role": message_roles.get(message.type, "user"),
-            "content": str(message.content),
-        }
+        {"role": roles.get(message.type, "user"), "content": str(message.content)}
         for message in langchain_messages
     ]
     answer = _generate_local_transformer_answer(
@@ -564,8 +554,13 @@ def generate_chat_reply(
 
     if not answer:
         answer = "I could not form an answer from the available project information."
-    if sources:
-        answer += "\n\nSources: " + ", ".join(sources)
+    if retrieved:
+        answer += "\n\nSources: " + ", ".join(
+            dict.fromkeys(
+                str(record["metadata"].get("source", "Unknown project"))
+                for record in retrieved
+            )
+        )
     if on_token:
         on_token(answer)
     return answer
@@ -579,7 +574,7 @@ def explain_transformers_error(error: Exception) -> str:
     if error_name == "ImportError" or "no module named" in message:
         return (
             "The local Transformers packages are missing. Activate the "
-            "project environment and run `python -m pip install -r requirements.txt`."
+            "project environment and run `python -m pip install -r requirements-local-ai.txt`."
         )
     if "out of memory" in message or "cuda" in message and "memory" in message:
         return (
