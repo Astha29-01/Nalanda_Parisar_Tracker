@@ -176,6 +176,10 @@ def get_conversation_response(user_query):
     if any(phrase in simple_query for phrase in [
         "check project details", "view project details", "see project details",
         "find project details", "check the project details",
+        "particular project details", "specific project details",
+        "how to check a particular project", "how to check particular project",
+        "how to check a specific project", "how to view a particular project",
+        "how to find a specific project",
     ]):
         return (
             "Open the Dashboard and scroll to Project Insights or the project "
