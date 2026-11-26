@@ -1,10 +1,7 @@
 import streamlit as st
-import json
 import random
 
-from agents.nalanda_agent import run_agent
-from agents.chat_service import explain_ollama_error, generate_chat_reply
-from agents.response_formatter import format_agent_response
+from agents.nalanda_agent import get_conversation_response
 
 def apply_chatbot_css():
     st.markdown(
@@ -325,28 +322,7 @@ def initialize_chatbot_state():
 
 
 def generate_chat_opening_greeting():
-    """Create a fresh welcome message when the user opens the assistant."""
-    greeting_prompt = (
-        "The user just opened the Nalanda project dashboard assistant. "
-        "Write one short, natural, conversational greeting, as if welcoming "
-        "a colleague. Keep it warm and lightly casual, not formal or scripted. "
-        "Invite the user to ask whatever they need, but do not list dashboard "
-        "features or claim to have checked project data. Vary the wording and "
-        "opening from earlier greetings; do not copy sample phrases verbatim."
-    )
-    messages = [
-        *st.session_state.get("nalanda_chat_history", [])[-6:],
-        {"role": "user", "content": greeting_prompt},
-    ]
-
-    try:
-        greeting = generate_chat_reply(messages)
-    except Exception:
-        greeting = ""
-
-    if greeting:
-        return greeting
-
+    """Return a fresh greeting immediately, without loading the local LLM."""
     fallback_greetings = (
         "Hey there! What would you like to take a look at today?",
         "Good to see you! What’s on your mind?",
@@ -394,69 +370,35 @@ def process_chatbot_question(question, on_token=None):
             st.session_state["nalanda_chat_open"] = False
             return f"Opening {destination.title()}…", destination
 
+    canned_response = get_conversation_response(question)
+    if canned_response:
+        return canned_response, None
+
     try:
-        result = run_agent(question)
-        if result.get("type") == "conversation":
-            curated_response = result.get("response", "")
-            if curated_response and "include a ULB name" not in curated_response:
-                return curated_response, None
+        from agents.chat_service import (
+            explain_transformers_error,
+            generate_chat_reply,
+        )
 
-        verified_data = None
-        if result.get("success") and result.get("type") != "conversation":
-            context = result
-            if result.get("type") == "project_details":
-                safe_fields = {
-                    "ULB with Seating capacity", "Division", "ULB Type",
-                    "Administrative Sanction Date", "Sanction Amount\n (in Lakh)",
-                    "Tender Date", "Work Order Date",
-                    "Work Timeline (Including rainy Season)",
-                    "Amount Issued \n(in Lakh)",
-                    "Expenditure Amount\n(in Lakh)",
-                    "Work status (at present)\nin %", "Time spent so far",
-                    "Work status", "Project completion status", "Reason(s)",
-                    "Backup Plan / Work Completion Plan", "Lattitude", "Longitude"
-                }
-                context = {
-                    **result,
-                    "records": [
-                        {key: value for key, value in record.items() if key in safe_fields}
-                        for record in result.get("records", [])
-                    ]
-                }
-            verified_data = json.dumps(context, ensure_ascii=False, default=str)
-
-        try:
-            answer = generate_chat_reply(
-                st.session_state.get("nalanda_chat_history", []),
-                verified_data=verified_data,
-                on_token=on_token,
-            )
-        except Exception as error:
-            if verified_data:
-                return (
-                    format_agent_response(result)
-                    + "\n\n"
-                    + explain_ollama_error(error),
-                    None
-                )
-            return explain_ollama_error(error), None
-
-        if answer:
-            return answer, None
-
-        if result.get("type") == "conversation":
-            return result.get(
-                "response",
-                "I can help you find project information or navigate the dashboard."
-            ), None
-
-        return format_agent_response(result), None
-
-    except Exception as error:
+        answer = generate_chat_reply(
+            st.session_state.get("nalanda_chat_history", []),
+            projects_df=st.session_state.get("nalanda_map_data"),
+            on_token=on_token,
+        )
+        return answer, None
+    except ImportError:
         return (
-            "I could not process that question. "
-            f"Technical details: {error}"
-        ), None
+            "The local assistant dependencies are not installed yet. "
+            "Activate the project environment and run `python -m pip install -r requirements.txt`.",
+            None,
+        )
+    except Exception as error:
+        try:
+            from agents.chat_service import explain_transformers_error
+
+            return explain_transformers_error(error), None
+        except ImportError:
+            return "The local assistant could not load. Check the project dependencies and try again.", None
 
 def show_chat_launcher():
     with st.container(key="nalanda_chat_launcher"):

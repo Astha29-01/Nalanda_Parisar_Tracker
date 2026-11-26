@@ -9,15 +9,6 @@ from components.login import (
     logout_button
 )
 
-from components.admin_page import (
-    show_admin_page
-)
-
-from components.dashboard_home import (
-    show_dashboard_home
-)
-
-
 # ==========================================
 # PAGE CONFIGURATION
 # ==========================================
@@ -243,6 +234,8 @@ if page == "Dashboard":
         current_page == "admin"
         and current_role == "admin"
     ):
+        from components.admin_page import show_admin_page
+
         show_admin_page()
 
         # Critical:
@@ -251,12 +244,16 @@ if page == "Dashboard":
         st.stop()
 
 
+    from components.dashboard_home import show_dashboard_home
+
     show_dashboard_home()
 
 elif (
     page == "Users"
     and is_admin
 ):
+    from components.admin_page import show_admin_page
+
     show_admin_page()
 
 else:

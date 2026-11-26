@@ -45,6 +45,7 @@ def get_base64_image(image_path):
         ).decode("utf-8")
 
 
+@st.cache_data(ttl=60, show_spinner=False)
 def load_users():
     USERS_FILE.parent.mkdir(
         parents=True,
@@ -272,6 +273,10 @@ def save_users(users):
             users[required_columns],
             required_columns,
         )
+
+    # User edits made through this app should take effect immediately even
+    # though normal login reads are briefly cached for faster sign-in.
+    load_users.clear()
 
 
 def current_user_can_edit_projects():
@@ -819,8 +824,23 @@ def login_page():
                 )
 
                 if login_btn:
+                    print("[auth] login form submitted")
                     login_started_at = time.perf_counter()
-                    users = load_users()
+                    try:
+                        users = load_users()
+                    except Exception as error:
+                        # Avoid displaying/logging a database URL or other
+                        # sensitive connection details in the browser.
+                        print(
+                            "[auth] user lookup failed: "
+                            f"{type(error).__name__}"
+                        )
+                        st.error(
+                            "Could not load user accounts. Check the "
+                            "database connection and try again."
+                        )
+                        return
+
                     users_loaded_at = time.perf_counter()
 
                     matching_user = users[
@@ -931,35 +951,6 @@ def login_page():
                                 f"password_verify={password_verified_at - users_loaded_at:.3f}s, "
                                 f"record_login={audit_logged_at - password_verified_at:.3f}s, "
                                 f"total={audit_logged_at - login_started_at:.3f}s"
-                            )
-
-                            st.rerun()
-
-                        if not verify_password(
-                            password,
-                            password_hash
-                        ):
-                            st.error(
-                                "Invalid username or password."
-                            )
-
-                        else:
-                            st.session_state[
-                                "logged_in"
-                            ] = True
-
-                            st.session_state[
-                                "username"
-                            ] = (
-                                matching_user
-                                .iloc[0]["username"]
-                            )
-
-                            st.session_state[
-                                "role"
-                            ] = (
-                                matching_user
-                                .iloc[0]["role"]
                             )
 
                             st.rerun()

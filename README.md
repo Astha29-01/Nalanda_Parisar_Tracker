@@ -2,21 +2,20 @@
 
 ## Local AI chatbot setup
 
-The chatbot runs a local Ollama model, so it does not require an API key or
-per-message API billing. Install Ollama for Windows from
-<https://ollama.com/download/windows>, then open PowerShell and download the
-starter model:
+The chatbot uses LangChain RAG and the local Hugging Face Transformers model
+`Qwen/Qwen3-0.6B` for text generation. It does not call Ollama or a hosted
+inference API. Install the project dependencies and start Streamlit:
 
 ```powershell
-ollama pull qwen3:4b
+python -m pip install -r requirements.txt
+streamlit run app.py
 ```
 
-The app connects to Ollama at `http://localhost:11434` and uses `qwen3:4b` by
-default. Start Ollama before launching Streamlit. To use another local model,
-set `OLLAMA_MODEL` in the environment or in `.streamlit/secrets.toml`.
-
-Run the app as usual with `streamlit run app.py`. Conversation messages and
-project context are sent to the local Ollama service on this computer.
+On first use, Transformers downloads the public model weights from Hugging
+Face and caches them on this computer. The RAG embedding model is also
+downloaded and cached on first use. Afterward, inference runs locally. To use a
+different compatible Hugging Face model, set `TRANSFORMERS_MODEL` in the
+environment or `.streamlit/secrets.toml`.
 
 ## PostgreSQL for editable project records
 

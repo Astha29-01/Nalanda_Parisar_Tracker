@@ -7,6 +7,7 @@ DATABASE_URL in the environment or Streamlit secrets to activate PostgreSQL.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -83,6 +84,10 @@ def _engine_for(url: str) -> Engine:
         pool_pre_ping=True,
         pool_size=5,
         max_overflow=5,
+        pool_timeout=10,
+        # psycopg otherwise may wait a long time for a TCP connection when
+        # the database endpoint or network path is unhealthy.
+        connect_args={"connect_timeout": 10},
     )
     _metadata.create_all(engine)
     return engine
@@ -173,9 +178,11 @@ def read_dataset(
     Returns None when PostgreSQL is not configured, so callers can retain
     their current CSV behavior.
     """
+    started_at = time.perf_counter()
     engine = _get_engine()
     if engine is None:
         return None
+    engine_ready_at = time.perf_counter()
 
     with engine.begin() as connection:
         imported = connection.execute(
@@ -206,6 +213,15 @@ def read_dataset(
             .where(_records.c.dataset == dataset)
             .order_by(_records.c.ordinal, _records.c.record_key)
         ).scalars().all()
+
+    if dataset == "users":
+        finished_at = time.perf_counter()
+        print(
+            "[performance] postgres users read: "
+            f"engine_setup={engine_ready_at - started_at:.3f}s, "
+            f"database_transaction={finished_at - engine_ready_at:.3f}s, "
+            f"rows={len(rows)}"
+        )
 
     return pd.DataFrame(rows, columns=columns)
 
