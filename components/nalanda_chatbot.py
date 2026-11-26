@@ -1,5 +1,6 @@
 import streamlit as st
 import json
+import random
 
 from agents.nalanda_agent import run_agent
 from agents.chat_service import explain_ollama_error, generate_chat_reply
@@ -319,6 +320,50 @@ def initialize_chatbot_state():
     if "nalanda_chat_history" not in st.session_state:
         st.session_state["nalanda_chat_history"] = []
 
+    if "nalanda_chat_greeting_pending" not in st.session_state:
+        st.session_state["nalanda_chat_greeting_pending"] = False
+
+
+def generate_chat_opening_greeting():
+    """Create a fresh welcome message when the user opens the assistant."""
+    greeting_prompt = (
+        "The user just opened the Nalanda project dashboard assistant. "
+        "Write a new, friendly greeting in one or two short sentences. "
+        "Invite them to ask about project progress, finances, delays, or "
+        "recovery plans. Do not claim to have checked any project data. "
+        "Avoid repeating the exact wording of earlier greetings."
+    )
+    messages = [
+        *st.session_state.get("nalanda_chat_history", [])[-6:],
+        {"role": "user", "content": greeting_prompt},
+    ]
+
+    try:
+        greeting = generate_chat_reply(messages)
+    except Exception:
+        greeting = ""
+
+    if greeting:
+        return greeting
+
+    fallback_greetings = (
+        "Welcome back! What would you like to know about Nalanda projects today?",
+        "Hi! I’m ready to help with project progress, finances, delays, or recovery plans.",
+        "Hello! Which Nalanda project or dashboard detail can I help you find?",
+        "Good to see you. Ask me about construction progress, project finances, or delays.",
+    )
+    previous_greetings = {
+        str(message.get("content", "")).strip()
+        for message in st.session_state.get("nalanda_chat_history", [])
+        if message.get("role") == "assistant"
+    }
+    available_greetings = [
+        greeting
+        for greeting in fallback_greetings
+        if greeting not in previous_greetings
+    ]
+    return random.choice(available_greetings or fallback_greetings)
+
 def process_chatbot_question(question, on_token=None):
     normalized = " ".join(question.lower().strip().split())
     navigation_phrases = {
@@ -422,6 +467,7 @@ def show_chat_launcher():
             help="Open Nalanda AI Assistant"
         ):
             st.session_state["nalanda_chat_open"] = True
+            st.session_state["nalanda_chat_greeting_pending"] = True
             st.rerun()
 
 def show_chat_panel():
@@ -464,15 +510,14 @@ def show_chat_panel():
                         st.session_state["nalanda_chat_open"] = False
                         st.rerun()
 
-        if not st.session_state["nalanda_chat_history"]:
-            st.markdown(
-                """
-                <div class="nalanda-welcome-message">
-                    Hello! Ask about physical progress, financial details, delays, recovery plans, or delayed Nalanda projects.
-                </div>
-                """,
-                unsafe_allow_html=True
-            )
+        if st.session_state.get("nalanda_chat_greeting_pending", False):
+            with st.spinner("Nalanda Assistant is preparing a greeting..."):
+                greeting = generate_chat_opening_greeting()
+            st.session_state["nalanda_chat_history"].append({
+                "role": "assistant",
+                "content": greeting,
+            })
+            st.session_state["nalanda_chat_greeting_pending"] = False
 
         with st.container(key="nalanda_messages"):
             for message in st.session_state["nalanda_chat_history"]:
