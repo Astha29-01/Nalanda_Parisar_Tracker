@@ -726,6 +726,7 @@ def extract_project_images_from_pdf(
     project_df,
     pdf_path=PDF_SOURCE_FILE
 ):
+    fitz = _load_fitz()
     pdf_path = Path(pdf_path)
 
     if not pdf_path.exists():

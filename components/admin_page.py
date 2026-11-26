@@ -466,6 +466,14 @@ def show_registered_users():
         }
     )
 
+    # Phone values may be numeric in some rows and strings in others. Keep
+    # the whole column as text so Streamlit can serialize the table to Arrow.
+    display_users["Phone"] = (
+        display_users["Phone"]
+        .fillna("")
+        .astype(str)
+    )
+
     st.dataframe(
         display_users[
             [
