@@ -12,5 +12,6 @@ streamlit-folium
 shapely
 streamlit[pdf]
 requests>=2.31.0
+ollama
 SQLAlchemy>=2.0
 psycopg[binary]>=3.2

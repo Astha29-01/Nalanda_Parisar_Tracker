@@ -1,8 +1,8 @@
 """Local Ollama chat service for the Nalanda Streamlit assistant."""
 
 import os
-import json
 
+from ollama import Client
 import requests
 
 
@@ -63,10 +63,15 @@ def _setting(name, default):
 
 
 def generate_chat_reply(messages, verified_data=None, on_token=None):
-    """Ask the configured Ollama server or hosted API for a chat response."""
-    host = _setting("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
-    model = _setting("OLLAMA_MODEL", "qwen3:4b")
+    """Ask Ollama Cloud or an explicitly configured local Ollama server."""
+    host = _setting("OLLAMA_HOST", "https://ollama.com").rstrip("/")
+    model = _setting("OLLAMA_MODEL", "glm-5.3-flash")
     api_key = _setting("OLLAMA_API_KEY", "")
+
+    if host.casefold() == "https://ollama.com" and not api_key:
+        raise RuntimeError(
+            "OLLAMA_API_KEY is missing. Add it to the app's Streamlit Secrets."
+        )
 
     conversation = [
         {"role": "system", "content": SYSTEM_INSTRUCTIONS}
@@ -84,45 +89,31 @@ def generate_chat_reply(messages, verified_data=None, on_token=None):
             + verified_data
         )
 
-    # Qwen3 also recognizes this prompt directive; place it at the end so it
-    # takes precedence over any mode marker in earlier conversation turns.
-    if conversation[-1]["role"] == "user":
-        conversation[-1]["content"] += "\n/no_think"
-
     request_headers = {}
     if api_key:
         request_headers["Authorization"] = f"Bearer {api_key}"
 
-    response = requests.post(
-        f"{host}/api/chat",
+    chunks = []
+    with Client(
+        host=host,
         headers=request_headers,
-        json={
-            "model": model,
-            "messages": conversation,
-            "stream": True,
-            "think": False,
-            "keep_alive": "10m",
-            "options": {
+        timeout=180,
+    ) as client:
+        response_stream = client.chat(
+            model=model,
+            messages=conversation,
+            stream=True,
+            think=False,
+            options={
                 "temperature": 0.7,
-                "num_ctx": 4096,
                 "num_predict": 180,
             },
-        },
-        stream=True,
-        timeout=(10, 180),
-    )
-    response.raise_for_status()
+        )
 
-    chunks = []
-    for line in response.iter_lines():
-        if not line:
-            continue
-        payload = json.loads(line)
-        if payload.get("error"):
-            raise RuntimeError(payload["error"])
-        token = payload.get("message", {}).get("content", "")
-        if token:
-            chunks.append(token)
+        for part in response_stream:
+            token = part.message.content or ""
+            if token:
+                chunks.append(token)
 
     answer = "".join(chunks).strip()
     lowered_answer = answer.casefold()
@@ -136,24 +127,24 @@ def generate_chat_reply(messages, verified_data=None, on_token=None):
 
 
 def explain_ollama_error(error):
-    """Give next steps for common local Ollama connection errors."""
-    if isinstance(error, requests.exceptions.ConnectionError):
+    """Give next steps for common Ollama Cloud and local API errors."""
+    message = str(error)
+    if message.startswith("OLLAMA_API_KEY is missing"):
+        return message
+
+    status_code = getattr(error, "status_code", None)
+    if status_code == 401:
+        return "Ollama rejected the API key. Check OLLAMA_API_KEY in Streamlit Secrets."
+    if status_code == 402:
+        return "Ollama reports that this account needs usage credits. Check your Ollama account billing."
+    if status_code == 404:
+        return "Ollama could not find the configured model. Check that OLLAMA_MODEL is available to your account."
+    if status_code == 429:
+        return "Ollama reports that the account has reached a usage limit. Check your Ollama account usage."
+
+    if isinstance(error, requests.exceptions.ConnectionError) or error.__class__.__name__ == "ConnectError":
         return (
-            "I can’t connect to Ollama on this computer. Install and open Ollama, "
-            "then run `ollama pull qwen3:4b` in PowerShell."
+            "I can’t connect to Ollama. Check the configured Ollama host and try again."
         )
 
-    response = getattr(error, "response", None)
-    if response is not None and response.status_code == 404:
-        return (
-            "The local model is not installed yet. Run `ollama pull qwen3:4b` "
-            "in PowerShell, wait for it to finish, then try again."
-        )
-
-    if response is not None:
-        return (
-            f"Ollama returned HTTP {response.status_code}. Check that Ollama is "
-            "running and the configured local model is available."
-        )
-
-    return "The local AI model could not answer. Check that Ollama is running and try again."
+    return "Ollama could not answer. Check the API key, model name, and account usage, then try again."
