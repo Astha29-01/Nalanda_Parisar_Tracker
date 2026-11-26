@@ -53,6 +53,7 @@ session_defaults = {
     "logged_in": False,
     "username": None,
     "role": None,
+    "can_edit": False,
     "selected_project": None,
     "selected_project_division": None,
     "selected_project_capacity": None

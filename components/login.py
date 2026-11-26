@@ -12,6 +12,11 @@ import pandas as pd
 import streamlit as st
 
 import time
+from services.postgres_store import (
+    postgres_enabled,
+    read_dataset as read_postgres_dataset,
+    replace_dataset as replace_postgres_dataset,
+)
 
 
 USERS_FILE = Path(
@@ -53,6 +58,7 @@ def load_users():
         "password_hash",
         "role",
         "active",
+        "can_edit",
         "registered_at"
     ]
 
@@ -66,12 +72,18 @@ def load_users():
             index=False
         )
 
-        return users
-
-    users = pd.read_csv(
+    postgres_users = read_postgres_dataset(
+        "users",
         USERS_FILE,
-        dtype=str
-    ).fillna("")
+        required_columns,
+    )
+    if postgres_users is not None:
+        users = postgres_users.fillna("")
+    else:
+        users = pd.read_csv(
+            USERS_FILE,
+            dtype=str
+        ).fillna("")
 
     for column in required_columns:
         if column not in users.columns:
@@ -94,6 +106,19 @@ def load_users():
         .replace("", "true")
         .str.casefold()
     )
+
+    users["can_edit"] = (
+        users["can_edit"]
+        .fillna("false")
+        .astype(str)
+        .str.strip()
+        .replace("", "false")
+        .str.casefold()
+    )
+    users.loc[
+        users["role"].eq("admin"),
+        "can_edit"
+    ] = "true"
 
     return users[required_columns]
 
@@ -205,10 +230,60 @@ def record_login(
     )
 
 def save_users(users):
-    users.to_csv(
+    required_columns = [
+        "username",
+        "email",
+        "phone",
+        "password_hash",
+        "role",
+        "active",
+        "can_edit",
+        "registered_at",
+    ]
+    users = users.copy()
+    for column in required_columns:
+        if column not in users.columns:
+            users[column] = ""
+    users["can_edit"] = (
+        users["can_edit"]
+        .fillna("false")
+        .astype(str)
+        .str.strip()
+        .replace("", "false")
+        .str.casefold()
+    )
+    users.loc[
+        users["role"].fillna("").astype(str).str.casefold().eq("admin"),
+        "can_edit"
+    ] = "true"
+
+    USERS_FILE.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+    users[required_columns].to_csv(
         USERS_FILE,
         index=False
     )
+
+    if postgres_enabled():
+        replace_postgres_dataset(
+            "users",
+            users[required_columns],
+            required_columns,
+        )
+
+
+def current_user_can_edit_projects():
+    role = str(
+        st.session_state.get("role", "") or ""
+    ).strip().casefold()
+    if role == "admin":
+        return True
+
+    return str(
+        st.session_state.get("can_edit", "false") or "false"
+    ).strip().casefold() == "true"
 
 
 # ==================================================
@@ -829,6 +904,16 @@ def login_page():
                             ] = logged_in_role
 
                             st.session_state[
+                                "can_edit"
+                            ] = str(
+                                user_row.get(
+                                    "can_edit",
+                                    "false"
+                                )
+                                or "false"
+                            ).strip().casefold()
+
+                            st.session_state[
                                 "email"
                             ] = logged_in_email
 
@@ -1019,6 +1104,7 @@ def login_page():
                                     ),
                                     "role": "user",
                                     "active": "true",
+                                    "can_edit": "false",
                                     "registered_at": (
                                         datetime.now().isoformat(
                                             timespec="seconds"

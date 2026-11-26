@@ -38,6 +38,7 @@ from agents.response_formatter import format_agent_response
 from components.account_center import (
     show_account_center
 )
+from components.login import current_user_can_edit_projects
 
 from components.nalanda_chatbot import (
     show_floating_nalanda_chatbot
@@ -423,6 +424,21 @@ def current_user_is_admin():
     ).strip().casefold()
 
     return user_role == "admin"
+
+def current_user_can_edit_project_data():
+    return (
+        current_user_is_admin()
+        or current_user_can_edit_projects()
+    )
+
+def require_project_edit_access():
+    if current_user_can_edit_project_data():
+        return True
+
+    st.error(
+        "Your account has view-only access. Ask an Admin to grant project editing access."
+    )
+    return False
 
 def require_admin():
     if not current_user_is_admin():
@@ -1800,6 +1816,11 @@ def save_project_update(
     delay_reason,
     backup_plan
 ):
+    if not require_project_edit_access():
+        raise PermissionError(
+            "Project editing access is required to update progress."
+        )
+
     PROJECT_UPDATES_FILE.parent.mkdir(
         parents=True,
         exist_ok=True
@@ -2381,6 +2402,11 @@ def save_financial_transaction(
     transaction_date,
     remarks=""
 ):
+    if not require_project_edit_access():
+        raise PermissionError(
+            "Project editing access is required to add financial transactions."
+        )
+
     amount_number = pd.to_numeric(
         pd.Series([amount_lakhs]),
         errors="coerce"
@@ -2593,8 +2619,10 @@ def save_project_admin_fields(
     updated_fields: dict[str, Any]
 ) -> bool:
 
-    if not require_admin():
-        return False
+    if not require_project_edit_access():
+        raise PermissionError(
+            "Project editing access is required to edit project information."
+        )
 
     division = project_row.get(
         "division"
@@ -2766,18 +2794,19 @@ def safe_date_input_value(value):
 def show_project_information_admin_dialog(
     project_row
 ):
-    if not current_user_is_admin():
+    if not current_user_can_edit_project_data():
         st.error(
-            "Only an Admin can manage project information."
+            "Your account does not have project editing access."
         )
         return
 
     information_action = st.radio(
         "Project information action",
-        options=[
-            "Edit Information",
-            "Delete Admin Edits"
-        ],
+        options=(
+            ["Edit Information", "Delete Admin Edits"]
+            if current_user_is_admin()
+            else ["Edit Information"]
+        ),
         horizontal=True,
         label_visibility="collapsed",
         key="project_information_management_action"
@@ -6525,11 +6554,11 @@ FINANCIAL_OVERRIDE_COLUMNS = [
 def show_financial_amount_admin_dialog(
     project_row
 ):
-    if not current_user_is_admin():
+    if not current_user_can_edit_project_data():
         st.error(
             (
-                "Only an Admin can edit "
-                "financial amounts."
+                "Your account does not have "
+                "project editing access."
             )
         )
         return
@@ -6542,10 +6571,11 @@ def show_financial_amount_admin_dialog(
 
     financial_action = st.radio(
         "Financial management action",
-        options=[
-            "Edit Overall Amounts",
-            "Delete Amount Edits"
-        ],
+        options=(
+            ["Edit Overall Amounts", "Delete Amount Edits"]
+            if current_user_is_admin()
+            else ["Edit Overall Amounts"]
+        ),
         horizontal=True,
         label_visibility="collapsed",
         key="financial_management_action"
@@ -6715,6 +6745,8 @@ def show_financial_amount_admin_dialog(
 def show_project_update_form(
     project_row
 ):
+    if not require_project_edit_access():
+        return
 
     division = display_value(
         project_row.get(
@@ -7549,6 +7581,7 @@ def show_financial_history(
                         "transaction_amount_rupees_"
                         f"{transaction_type}"
                     ),
+                    disabled=not current_user_can_edit_project_data(),
                     help=(
                         "Enter the transaction amount "
                         "in Indian Rupees."
@@ -7580,7 +7613,8 @@ def show_financial_history(
                 key=(
                     "transaction_date_"
                     f"{transaction_type}"
-                )
+                ),
+                disabled=not current_user_can_edit_project_data(),
             )
 
         transaction_remarks = st.text_area(
@@ -7593,14 +7627,16 @@ def show_financial_history(
             key=(
                 "transaction_remarks_"
                 f"{transaction_type}"
-            )
+            ),
+            disabled=not current_user_can_edit_project_data(),
         )
 
         add_transaction = (
             st.form_submit_button(
                 "Add Transaction",
                 type="primary",
-                width="stretch"
+                width="stretch",
+                disabled=not current_user_can_edit_project_data()
             )
         )
 
@@ -7977,6 +8013,11 @@ def save_project_work_plan(
     ulb,
     capacity
 ):
+    if not require_project_edit_access():
+        raise PermissionError(
+            "Project editing access is required to upload work plans."
+        )
+
     if uploaded_pdf is None:
         raise ValueError(
             "Select a PDF file to upload."
@@ -8179,6 +8220,11 @@ def save_project_site_layout(
     ulb,
     capacity
 ):
+    if not require_project_edit_access():
+        raise PermissionError(
+            "Project editing access is required to upload site layouts."
+        )
+
     if uploaded_file is None:
         raise ValueError(
             "Select a Site Layout file."
@@ -8496,6 +8542,10 @@ def show_work_plan_dialog(
     project_row,
     allow_upload=False
 ):
+    if allow_upload and not current_user_can_edit_project_data():
+        st.error("Your account has view-only access.")
+        return
+
     division = display_value(
         project_row.get(
             "division"
@@ -9211,6 +9261,10 @@ def show_site_layout_dialog(
     project_row,
     allow_upload=False
 ):
+    if allow_upload and not current_user_can_edit_project_data():
+        st.error("Your account has view-only access.")
+        return
+
     division = display_value(
         project_row.get(
             "division"
@@ -9957,8 +10011,13 @@ def close_project_management_menu():
     on_dismiss=close_project_management_menu
 )
 def show_project_management_menu(
-    is_admin
+    is_admin,
+    can_edit=True,
 ):
+    if not can_edit:
+        st.info("This account has view-only access.")
+        return
+
     st.caption(
         "Select the section that you want to manage."
     )
@@ -10007,7 +10066,7 @@ def show_project_management_menu(
             scope="app"
         )
     
-    if is_admin:
+    if can_edit:
         if st.button(
             "Project Information",
             key="management_menu_information",
@@ -10030,8 +10089,13 @@ def show_project_management_menu(
                 scope="app"
             )
 
+        if is_admin:
+            photo_management_label = "Replace / Delete Photograph"
+        else:
+            photo_management_label = "Replace Photograph"
+
         if st.button(
-            "Replace / Delete Photograph",
+            photo_management_label,
             key="management_menu_photos",
             width="stretch",
             on_click=select_project_management_action,
@@ -10202,6 +10266,9 @@ def calculate_project_time_spent(
 def show_project_photo_upload_dialog(
     project_row
 ):
+    if not require_project_edit_access():
+        return
+
     division = display_value(
         project_row.get("division")
     )
@@ -10739,11 +10806,12 @@ def show_project_detail(
     )
     
     is_admin = current_user_is_admin()
+    can_edit_project_data = current_user_can_edit_project_data()
 
     management_button_label = (
-        "✎ Edit / Delete"
-        if is_admin
-        else "✎ Update"
+        "✎ Manage Project"
+        if can_edit_project_data
+        else ""
     )
     
     progress_text = (
@@ -11042,19 +11110,20 @@ def show_project_detail(
                 )
                 
             with header_manage:
-                if st.button(
-                    management_button_label,
-                    key="open_project_management_menu",
-                    width="stretch"
-                ):
-                    st.session_state.pop(
-                        "pending_management_action",
-                        None
-                    )
+                if can_edit_project_data:
+                    if st.button(
+                        management_button_label,
+                        key="open_project_management_menu",
+                        width="stretch"
+                    ):
+                        st.session_state.pop(
+                            "pending_management_action",
+                            None
+                        )
 
-                    st.session_state[
-                        "project_management_menu_open"
-                    ] = True
+                        st.session_state[
+                            "project_management_menu_open"
+                        ] = True
 
                     # st.rerun()
                     
@@ -11263,7 +11332,8 @@ def show_project_detail(
 
         elif management_menu_open:
             show_project_management_menu(
-                is_admin=is_admin
+                is_admin=is_admin,
+                can_edit=can_edit_project_data,
             )
 
         financial_summary = (
@@ -11959,7 +12029,7 @@ def show_project_detail(
                         "could not be displayed."
                     )
                 if (
-                    current_user_is_admin()
+                    current_user_can_edit_project_data()
                     and st.session_state.get(
                         "photo_management_enabled",
                         False
@@ -11967,10 +12037,11 @@ def show_project_detail(
                 ):
                     photo_management_action = st.radio(
                         "Photo management action",
-                        options=[
-                            "Replace Photo",
-                            "Delete Photo"
-                        ],
+                        options=(
+                            ["Replace Photo", "Delete Photo"]
+                            if current_user_is_admin()
+                            else ["Replace Photo"]
+                        ),
                         horizontal=True,
                         label_visibility="collapsed",
                         key=(

@@ -274,6 +274,16 @@ def show_user_role_management():
             selected_mask,
             "role"
         ] = selected_role
+        if selected_role == "user":
+            users.loc[
+                selected_mask,
+                "can_edit"
+            ] = "false"
+        else:
+            users.loc[
+                selected_mask,
+                "can_edit"
+            ] = "true"
 
         save_users(
             users
@@ -400,6 +410,23 @@ def show_registered_users():
         .fillna("Active")
     )
 
+    display_users["Project Editing"] = (
+        display_users["can_edit"]
+        .fillna("false")
+        .astype(str)
+        .str.strip()
+        .str.casefold()
+        .map({
+            "true": "Enabled",
+            "false": "View only",
+        })
+        .fillna("View only")
+    )
+    display_users.loc[
+        display_users["role"].fillna("").astype(str).str.casefold().eq("admin"),
+        "Project Editing"
+    ] = "Enabled (Admin)"
+
     display_users["Registered At"] = (
         pd.to_datetime(
             display_users["registered_at"],
@@ -447,6 +474,7 @@ def show_registered_users():
                 "Phone",
                 "Role",
                 "Access",
+                "Project Editing",
                 "Registered At",
                 "Last Login",
                 "Login Count"
@@ -658,9 +686,8 @@ def show_user_access_management():
 
     st.caption(
         (
-            "Enable or disable portal access. "
-            "Disabling access preserves the account "
-            "and login history."
+            "Enable or disable portal access and grant project editing access. "
+            "Users without editing access can view the dashboard only."
         )
     )
 
@@ -728,6 +755,27 @@ def show_user_access_management():
         else "false"
     )
 
+    selected_role = str(
+        selected_user.get("role", "user") or "user"
+    ).strip().casefold()
+    currently_can_edit = (
+        selected_role == "admin"
+        or str(
+            selected_user.get("can_edit", "false") or "false"
+        ).strip().casefold() == "true"
+    )
+    edit_access = st.checkbox(
+        "Project editing access",
+        value=currently_can_edit,
+        disabled=selected_role == "admin",
+        help=(
+            "Admins always have project edit access. For standard users, "
+            "enable this to allow project changes; leave it off for view-only access."
+        ),
+        key=f"admin_edit_access_{selected_username}",
+    )
+    new_can_edit_value = "true" if edit_access else "false"
+
     if st.button(
         "Update User Access",
         type="primary",
@@ -764,6 +812,11 @@ def show_user_access_management():
             "active"
         ] = new_active_value
 
+        users.loc[
+            selected_mask,
+            "can_edit"
+        ] = new_can_edit_value
+
         save_users(
             users
         )
@@ -773,7 +826,9 @@ def show_user_access_management():
         ] = (
             f"Portal access for "
             f"{selected_username} is now "
-            f"{access_status}."
+            f"{access_status}; project editing is "
+            f"{'enabled' if new_can_edit_value == 'true' else 'disabled'}. "
+            "The user must sign out and back in for permission changes to take effect."
         )
 
         st.rerun()
