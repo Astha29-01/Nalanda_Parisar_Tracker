@@ -443,7 +443,11 @@ def _normalized_phrase(value: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", str(value).casefold()))
 
 
-def _scope_dashboard_records(records: list[dict], question: str):
+def _scope_dashboard_records(
+    records: list[dict],
+    question: str,
+    prefer_division: bool = False,
+):
     """Find all rows for a named division, ULB, or seating capacity."""
     normalized_question = f" {_normalized_phrase(question)} "
 
@@ -468,7 +472,7 @@ def _scope_dashboard_records(records: list[dict], question: str):
                 return matches, f"{division} division"
         return [], ""
 
-    if " division " in normalized_question:
+    if " division " in normalized_question or prefer_division:
         matches, label = division_records()
         if matches:
             return matches, label
@@ -627,7 +631,19 @@ def _answer_dashboard_summary(question: str, records: list[dict]) -> str | None:
     asks_delay = any(
         term in query for term in ("delay", "delayed", "recovery")
     )
-    scoped_records, scope_label = _scope_dashboard_records(records, question)
+    query_phrase = f" {_normalized_phrase(question)} "
+    aggregate_finance_scope = (
+        asks_finance
+        and asks_summary
+        and any(phrase in query_phrase for phrase in (" in ", " for ", " of "))
+        and " ulb " not in query_phrase
+        and " project " not in query_phrase
+    )
+    scoped_records, scope_label = _scope_dashboard_records(
+        records,
+        question,
+        prefer_division=aggregate_finance_scope,
+    )
     if " division " in f" {_normalized_phrase(question)} " and not scoped_records:
         return "I couldn’t find that division in the current dashboard data."
     scope = scoped_records or records
@@ -773,6 +789,26 @@ def _answer_dashboard_summary(question: str, records: list[dict]) -> str | None:
         )
 
     if asks_finance and asks_summary:
+        aggregate_only = (
+            aggregate_finance_scope
+            and any(
+                phrase in query_phrase
+                for phrase in (" total ", " amount ", " aggregate ", " combined ")
+            )
+        ) or any(
+            phrase in query_phrase
+            for phrase in (
+                " not separately ",
+                " do not give separately ",
+                " dont give separately ",
+                " do not give it separately ",
+                " donot give it separately ",
+                " aggregate ",
+                " combined ",
+                " together ",
+                " seperag",  # tolerate common misspellings of "separately"
+            )
+        )
         finance_fields = (
             ("chat_total_sanctioned_lakhs", "sanctioned_amount_lakhs", "Sanctioned"),
             ("chat_total_released_lakhs", "amount_issued_lakhs", "Released / issued"),
@@ -818,7 +854,7 @@ def _answer_dashboard_summary(question: str, records: list[dict]) -> str | None:
             f"- Projects included: {len(scope)}",
             *totals,
         ]
-        if project_rows:
+        if project_rows and not aggregate_only:
             answer_lines.extend(["", "**Project-wise figures**", *project_rows])
         return "\n".join(answer_lines)
 
