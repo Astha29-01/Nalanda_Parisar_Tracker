@@ -52,6 +52,7 @@ PROJECT_FIELDS = {
     "status": "Work status",
     "ontime_delayed": "Completion status",
     "project_completion_status": "Project completion status",
+    "actual_completion_date": "Actual completion date",
     "delay_reasons": "Delay reason",
     "backup_plan": "Recovery or completion plan",
     "library_building": "Library building work status",
@@ -59,6 +60,9 @@ PROJECT_FIELDS = {
     "shop_cafeteria": "Shop, cafeteria, or kids library work status",
     "other_works": "Other work status",
     "current_completion_date": "Expected or current completion date",
+    "date_updated": "Last updated",
+    "latitude": "Latitude",
+    "longitude": "Longitude",
 }
 
 TRANSFORMERS_MODEL_DEFAULT = "Qwen/Qwen3-0.6B"
@@ -89,9 +93,12 @@ def _clean_value(value) -> str:
 
     if hasattr(value, "isoformat"):
         try:
-            value = value.isoformat()
+            value = value.strftime("%d %b %Y")
         except (TypeError, ValueError):
-            pass
+            try:
+                value = value.isoformat()
+            except (TypeError, ValueError):
+                pass
 
     text = str(value).strip()
     return "" if text.casefold() in {"", "nan", "none", "nat", "<na>"} else text
@@ -163,7 +170,15 @@ def _project_records_payload(projects_df: pd.DataFrame) -> str:
 
         # Keep the delayed-project list consistent with the dashboard and
         # existing agent: the backup plan field is the canonical marker.
-        delay_text = values.get("backup_plan", "").casefold()
+        delay_text = " ".join(
+            values.get(field, "")
+            for field in (
+                "backup_plan",
+                "ontime_delayed",
+                "project_completion_status",
+                "status",
+            )
+        ).casefold()
 
         records.append({
             "id": str(row_number),
@@ -174,6 +189,7 @@ def _project_records_payload(projects_df: pd.DataFrame) -> str:
                 "division": str(division),
                 "seating_capacity": normalized_capacity,
                 "is_delayed": "delayed" in delay_text,
+                "fields": values,
             },
         })
 
@@ -382,6 +398,11 @@ def _is_capacity_listing_question(question: str) -> bool:
         "show",
         "which",
         "find",
+        "report",
+        "summary",
+        "how many",
+        "number of",
+        "total",
     )
     return any(term in normalized for term in listing_terms)
 
@@ -418,8 +439,453 @@ def _capacity_listing_answer(
     )
 
 
+def _normalized_phrase(value: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", str(value).casefold()))
+
+
+def _scope_dashboard_records(records: list[dict], question: str):
+    """Find all rows for a named division, ULB, or seating capacity."""
+    normalized_question = f" {_normalized_phrase(question)} "
+
+    divisions = sorted(
+        {
+            str(record["metadata"].get("division", "")).strip()
+            for record in records
+            if str(record["metadata"].get("division", "")).strip()
+        },
+        key=len,
+        reverse=True,
+    )
+    def division_records():
+        for division in divisions:
+            division_key = _normalized_phrase(division)
+            if division_key and f" {division_key} " in normalized_question:
+                matches = [
+                    record for record in records
+                    if _normalized_phrase(record["metadata"].get("division", ""))
+                    == division_key
+                ]
+                return matches, f"{division} division"
+        return [], ""
+
+    if " division " in normalized_question:
+        matches, label = division_records()
+        if matches:
+            return matches, label
+
+    ulbs = sorted(
+        {
+            str(record["metadata"].get("ulb", "")).strip()
+            for record in records
+            if str(record["metadata"].get("ulb", "")).strip()
+        },
+        key=len,
+        reverse=True,
+    )
+    project_names = sorted(
+        {
+            str(record["metadata"].get("fields", {}).get("project_name", "")).strip()
+            for record in records
+            if str(record["metadata"].get("fields", {}).get("project_name", "")).strip()
+        },
+        key=len,
+        reverse=True,
+    )
+    for ulb in [*project_names, *ulbs]:
+        ulb_key = _normalized_phrase(ulb)
+        if ulb_key and f" {ulb_key} " in normalized_question:
+            matches = [
+                record for record in records
+                if (
+                    _normalized_phrase(record["metadata"].get("ulb", ""))
+                    == ulb_key
+                    or _normalized_phrase(
+                        record["metadata"].get("fields", {}).get("project_name", "")
+                    ) == ulb_key
+                )
+            ]
+            return matches, ulb
+
+    for field, label in (
+        ("ulb_type", "ULB type"),
+        ("project_completion_status", "project completion status"),
+        ("ontime_delayed", "completion status"),
+        ("status", "work status"),
+    ):
+        values = sorted(
+            {
+                str(record["metadata"].get("fields", {}).get(field, "")).strip()
+                for record in records
+                if str(record["metadata"].get("fields", {}).get(field, "")).strip()
+            },
+            key=len,
+            reverse=True,
+        )
+        for value in values:
+            value_key = _normalized_phrase(value)
+            if value_key and f" {value_key} " in normalized_question:
+                matches = [
+                    record for record in records
+                    if _normalized_phrase(
+                        record["metadata"].get("fields", {}).get(field, "")
+                    ) == value_key
+                ]
+                if matches:
+                    return matches, f"{value} {label} projects"
+
+    matches, label = division_records()
+    if matches:
+        return matches, label
+
+    capacity = _requested_seating_capacity(question)
+    if capacity:
+        matches = [
+            record for record in records
+            if record["metadata"].get("seating_capacity") == capacity
+        ]
+        if matches:
+            return matches, f"{capacity}-seat projects"
+
+    return [], ""
+
+
+def _field_number(record: dict, field: str) -> float | None:
+    raw_value = record["metadata"].get("fields", {}).get(field)
+    numeric = pd.to_numeric(pd.Series([raw_value]), errors="coerce").iloc[0]
+    return float(numeric) if pd.notna(numeric) else None
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _load_financial_transactions_for_chat():
+    from components.dashboard_home import load_financial_transactions
+
+    return load_financial_transactions()
+
+
+def _enrich_records_with_financial_totals(
+    projects_df: pd.DataFrame,
+    records: list[dict],
+) -> list[dict]:
+    """Use the same transaction-aware finance totals as the dashboard cards."""
+    try:
+        from components.dashboard_home import get_project_financial_summary
+
+        transactions_df = _load_financial_transactions_for_chat()
+        for record in records:
+            row_position = int(record["id"]) - 1
+            if row_position < 0 or row_position >= len(projects_df):
+                continue
+
+            summary = get_project_financial_summary(
+                projects_df.iloc[row_position],
+                transactions_df=transactions_df,
+            )
+            fields = record["metadata"].setdefault("fields", {})
+            current_totals = {
+                "chat_total_sanctioned_lakhs": summary["total_sanctioned"],
+                "chat_total_released_lakhs": summary["total_released"],
+                "chat_total_expenditure_lakhs": summary["total_expenditure"],
+            }
+            labels = {
+                "chat_total_sanctioned_lakhs": "Current total sanctioned amount (lakh)",
+                "chat_total_released_lakhs": "Current total released / issued (lakh)",
+                "chat_total_expenditure_lakhs": "Current total expenditure (lakh)",
+            }
+            for field, value in current_totals.items():
+                fields[field] = f"{float(value):.2f}"
+                record["page_content"] += f"\n{labels[field]}: {fields[field]}"
+    except Exception as error:
+        print(
+            "[chatbot] financial summary enrichment failed: "
+            f"{type(error).__name__}: {error}"
+        )
+    return records
+
+
+def _answer_dashboard_summary(question: str, records: list[dict]) -> str | None:
+    """Answer common dashboard-wide/count/summary questions from live rows."""
+    if not records:
+        return None
+
+    query = question.casefold()
+    summary_terms = (
+        "summary", "overview", "report", "overall", "dashboard",
+        "how many", "number of", "count", "total", "average",
+        "highest", "lowest", "most", "least", "best", "worst",
+    )
+    asks_summary = any(term in query for term in summary_terms)
+    asks_finance = any(
+        term in query
+        for term in (
+            "finance", "financial", "sanction", "released", "issued",
+            "expenditure", "spent", "fund",
+        )
+    )
+    asks_progress = any(
+        term in query for term in ("progress", "completion")
+    )
+    asks_delay = any(
+        term in query for term in ("delay", "delayed", "recovery")
+    )
+    scoped_records, scope_label = _scope_dashboard_records(records, question)
+    if " division " in f" {_normalized_phrase(question)} " and not scoped_records:
+        return "I couldn’t find that division in the current dashboard data."
+    scope = scoped_records or records
+    scope_label = scope_label or "all dashboard projects"
+
+    if (
+        "which" in query
+        and "division" in query
+        and asks_delay
+        and any(term in query for term in ("most", "highest", "worst"))
+    ):
+        delayed_by_division = {}
+        for record in records:
+            division = record["metadata"].get("division", "Not recorded")
+            if record["metadata"].get("is_delayed"):
+                delayed_by_division[division] = delayed_by_division.get(division, 0) + 1
+        if delayed_by_division:
+            division, count = max(delayed_by_division.items(), key=lambda item: item[1])
+            return f"{division} division has the most delayed projects ({count})."
+
+    if (
+        "which" in query
+        and "division" in query
+        and asks_progress
+        and any(term in query for term in ("highest", "most", "best"))
+    ):
+        division_progress = {}
+        for record in records:
+            value = _field_number(record, "progress_percent_clean")
+            if value is not None:
+                division = record["metadata"].get("division", "Not recorded")
+                division_progress.setdefault(division, []).append(value)
+        averages = {
+            division: sum(values) / len(values)
+            for division, values in division_progress.items()
+        }
+        if averages:
+            division, average = max(averages.items(), key=lambda item: item[1])
+            return (
+                f"{division} division has the highest average physical progress "
+                f"({average:.1f}%)."
+            )
+
+    if (
+        "which" in query
+        and "division" in query
+        and asks_finance
+        and any(term in query for term in ("highest", "most", "largest"))
+    ):
+        finance_fields = (
+            ("chat_total_sanctioned_lakhs", "sanctioned_amount_lakhs"),
+            ("chat_total_released_lakhs", "amount_issued_lakhs"),
+            ("chat_total_expenditure_lakhs", "spent_amount_lakhs"),
+        )
+        sums_by_division = {}
+        for record in records:
+            fields = record["metadata"].get("fields", {})
+            division = record["metadata"].get("division", "Not recorded")
+            for current_field, base_field in finance_fields:
+                field = current_field if current_field in fields else base_field
+                amount = _field_number(record, field)
+                if amount is not None:
+                    sums_by_division.setdefault((division, field), 0.0)
+                    sums_by_division[(division, field)] += amount
+        metric_terms = (
+            ("expenditure", "spent", "chat_total_expenditure_lakhs", "spent_amount_lakhs", "expenditure"),
+            ("released", "issued", "chat_total_released_lakhs", "amount_issued_lakhs", "released / issued"),
+            ("sanction", "chat_total_sanctioned_lakhs", "sanctioned_amount_lakhs", "sanctioned"),
+        )
+        selected_metric = next(
+            (metric for metric in metric_terms if any(term in query for term in metric[:-3])),
+            metric_terms[0],
+        )
+        metric_field = next(
+            (
+                field
+                for field in selected_metric[2:4]
+                if any(key[1] == field for key in sums_by_division)
+            ),
+            selected_metric[2],
+        )
+        candidates = [
+            (division, amount)
+            for (division, field), amount in sums_by_division.items()
+            if field == metric_field
+        ]
+        if candidates:
+            division, amount = max(candidates, key=lambda item: item[1])
+            return (
+                f"{division} division has the highest {selected_metric[-1]} total "
+                f"(₹{amount:,.2f} lakh)."
+            )
+
+    if asks_finance and any(
+        term in query for term in ("highest", "lowest", "most", "least", "largest", "smallest")
+    ):
+        finance_metrics = (
+            (("expenditure", "spent", "spending"), "chat_total_expenditure_lakhs", "spent_amount_lakhs", "expenditure"),
+            (("released", "issued", "release"), "chat_total_released_lakhs", "amount_issued_lakhs", "released / issued"),
+            (("sanction", "sanctioned"), "chat_total_sanctioned_lakhs", "sanctioned_amount_lakhs", "sanctioned amount"),
+        )
+        selected = next(
+            (metric for metric in finance_metrics if any(term in query for term in metric[0])),
+            finance_metrics[0],
+        )
+        current_field, base_field = selected[1], selected[2]
+        comparisons = []
+        for record in scope:
+            fields = record["metadata"].get("fields", {})
+            field = current_field if current_field in fields else base_field
+            amount = _field_number(record, field)
+            if amount is not None:
+                comparisons.append((record, amount))
+        if comparisons:
+            choose_lowest = any(
+                term in query for term in ("lowest", "least", "smallest")
+            )
+            record, amount = (
+                min(comparisons, key=lambda item: item[1])
+                if choose_lowest
+                else max(comparisons, key=lambda item: item[1])
+            )
+            qualifier = "lowest" if choose_lowest else "highest"
+            return (
+                f"The {qualifier} {selected[3]} is for "
+                f"{record['metadata'].get('source', 'Project')}: "
+                f"₹{amount:,.2f} lakh."
+            )
+
+    if asks_delay and (
+        asks_summary or _is_broad_delayed_projects_question(question)
+    ):
+        delayed = [record for record in scope if record["metadata"].get("is_delayed")]
+        if not delayed:
+            return f"No delayed projects were identified in {scope_label}."
+        project_list = "\n".join(
+            f"- {record['metadata'].get('source', 'Project')}"
+            for record in delayed
+        )
+        return (
+            f"Found {len(delayed)} delayed project(s) in {scope_label}:\n\n"
+            f"{project_list}"
+        )
+
+    if asks_finance and asks_summary:
+        finance_fields = (
+            ("chat_total_sanctioned_lakhs", "sanctioned_amount_lakhs", "Sanctioned"),
+            ("chat_total_released_lakhs", "amount_issued_lakhs", "Released / issued"),
+            ("chat_total_expenditure_lakhs", "spent_amount_lakhs", "Expenditure"),
+        )
+        totals = []
+        for current_field, base_field, label in finance_fields:
+            amounts = []
+            for record in scope:
+                fields = record["metadata"].get("fields", {})
+                selected_field = (
+                    current_field
+                    if current_field in fields
+                    else base_field
+                )
+                amount = _field_number(record, selected_field)
+                if amount is not None:
+                    amounts.append(amount)
+            if amounts:
+                totals.append(f"- Total {label}: ₹{sum(amounts):,.2f} lakh")
+                if "average" in query or "avg" in query:
+                    totals.append(
+                        f"- Average {label.lower()} per project: "
+                        f"₹{sum(amounts) / len(amounts):,.2f} lakh"
+                    )
+
+        project_rows = []
+        for record in scope:
+            fields = record["metadata"].get("fields", {})
+            values = []
+            for current_field, base_field, label in finance_fields:
+                value = fields.get(current_field) or fields.get(base_field)
+                if value:
+                    values.append(f"{label}: ₹{value} lakh")
+            if values:
+                project_rows.append(
+                    f"- **{record['metadata'].get('source', 'Project')}** — "
+                    + "; ".join(values)
+                )
+
+        answer_lines = [
+            f"**Finance report for {scope_label}**",
+            f"- Projects included: {len(scope)}",
+            *totals,
+        ]
+        if project_rows:
+            answer_lines.extend(["", "**Project-wise figures**", *project_rows])
+        return "\n".join(answer_lines)
+
+    if asks_progress and asks_summary:
+        progress_rows = [
+            (record, _field_number(record, "progress_percent_clean"))
+            for record in scope
+        ]
+        progress_rows = [item for item in progress_rows if item[1] is not None]
+        if not progress_rows:
+            return f"Progress data is not available for {scope_label}."
+
+        values = [value for _, value in progress_rows]
+        answer_lines = [
+            f"**Progress summary for {scope_label}**",
+            f"- Projects with progress data: {len(values)} of {len(scope)}",
+            f"- Average physical progress: {sum(values) / len(values):.1f}%",
+        ]
+        if any(term in query for term in ("highest", "most", "best")):
+            record, value = max(progress_rows, key=lambda item: item[1])
+            answer_lines.append(
+                f"- Highest progress: {record['metadata'].get('source', 'Project')} "
+                f"({value:.1f}%)"
+            )
+        if any(term in query for term in ("lowest", "least", "worst")):
+            record, value = min(progress_rows, key=lambda item: item[1])
+            answer_lines.append(
+                f"- Lowest progress: {record['metadata'].get('source', 'Project')} "
+                f"({value:.1f}%)"
+            )
+        return "\n".join(answer_lines)
+
+    if asks_summary:
+        delayed_count = sum(
+            bool(record["metadata"].get("is_delayed")) for record in scope
+        )
+        average_progress = [
+            value for record in scope
+            if (value := _field_number(record, "progress_percent_clean")) is not None
+        ]
+        project_names = ", ".join(
+            str(record["metadata"].get("source", "Project"))
+            for record in scope
+        )
+        lines = [
+            f"**Dashboard summary for {scope_label}**",
+            f"- Projects: {len(scope)}",
+            f"- Projects marked delayed: {delayed_count}",
+        ]
+        if average_progress:
+            lines.append(
+                f"- Average physical progress: "
+                f"{sum(average_progress) / len(average_progress):.1f}%"
+            )
+        if project_names:
+            lines.append(f"- Projects: {project_names}")
+        return "\n".join(lines)
+
+    return None
+
+
 def _retrieve_records(records: list[dict], question: str, limit: int = 5):
     """Retrieve a few matching rows with lightweight lexical scoring."""
+    scoped_records, _ = _scope_dashboard_records(records, question)
+    if scoped_records:
+        return scoped_records
+
     if _is_broad_delayed_projects_question(question):
         delayed_records = [
             record for record in records
@@ -518,6 +984,17 @@ def generate_chat_reply(
     records = []
     if isinstance(projects_df, pd.DataFrame) and not projects_df.empty:
         records = json.loads(_project_records_payload(projects_df))
+        if any(
+            term in question.casefold()
+            for term in (
+                "finance", "financial", "sanction", "released", "issued",
+                "expenditure", "spent", "fund",
+            )
+        ):
+            records = _enrich_records_with_financial_totals(
+                projects_df,
+                records,
+            )
 
     requested_capacity = _requested_seating_capacity(question)
     is_capacity_listing = (
@@ -525,13 +1002,20 @@ def generate_chat_reply(
         and _is_capacity_listing_question(question)
     )
     if is_capacity_listing:
+        scoped_capacity_records, _ = _scope_dashboard_records(records, question)
         answer = _capacity_listing_answer(
             requested_capacity,
-            records,
+            scoped_capacity_records or records,
         )
         if on_token:
             on_token(answer)
         return answer
+
+    summary_answer = _answer_dashboard_summary(question, records)
+    if summary_answer:
+        if on_token:
+            on_token(summary_answer)
+        return summary_answer
 
     retrieved = _retrieve_records(records, question)
     context = _format_context(retrieved) if retrieved else "No matching project records were found."

@@ -2152,11 +2152,11 @@ def delete_financial_transaction(
 def get_project_financial_transactions(
     division,
     ulb,
-    capacity
+    capacity,
+    transactions_df=None,
 ):
-    transactions_df = (
-        load_financial_transactions()
-    )
+    if transactions_df is None:
+        transactions_df = load_financial_transactions()
 
     if transactions_df.empty:
         return transactions_df
@@ -2225,7 +2225,8 @@ def get_project_financial_transactions(
     )
 
 def get_project_financial_summary(
-    project_row
+    project_row,
+    transactions_df=None,
 ):
     division = project_row.get(
         "division"
@@ -2241,7 +2242,8 @@ def get_project_financial_summary(
         get_project_financial_transactions(
             division=division,
             ulb=ulb,
-            capacity=capacity
+            capacity=capacity,
+            transactions_df=transactions_df,
         )
     )
 
