@@ -216,7 +216,8 @@ def _get_local_transformer_model(model_name: str):
     )
     model = AutoModelForCausalLM.from_pretrained(
         str(model_path),
-        dtype=model_dtype,
+        # torch_dtype works across the supported Transformers versions.
+        torch_dtype=model_dtype,
         local_files_only=True,
     )
     model.to(device)
@@ -577,11 +578,28 @@ def generate_chat_reply(
         {"role": roles.get(message.type, "user"), "content": str(message.content)}
         for message in langchain_messages
     ]
-    answer = _generate_local_transformer_answer(
-        model_messages,
-        model_name,
-        on_token=on_token,
-    )
+    try:
+        answer = _generate_local_transformer_answer(
+            model_messages,
+            model_name,
+            on_token=on_token,
+        )
+    except Exception as error:
+        print(
+            "[chatbot] local Transformers generation failed: "
+            f"{type(error).__name__}: {error}"
+        )
+        if retrieved:
+            answer = (
+                "The local language model could not generate a reply, "
+                "so here are the matching dashboard records:\n\n"
+                + _format_record_answer(question, retrieved)
+            )
+        else:
+            answer = explain_transformers_error(error)
+        if on_token:
+            on_token(answer)
+        return answer
 
     if _contains_internal_narration(answer):
         if retrieved:

@@ -26,11 +26,12 @@ streamlit run app.py
 
 For a demo, run `.\run_ai_prototype.ps1` from PowerShell. It installs the
 optional dependencies if needed, enables local generation, and uses
-`Qwen/Qwen3-1.7B` unless `TRANSFORMERS_MODEL` is already set. The model downloads
-on its first use and is cached on that computer. Use `Qwen/Qwen3-0.6B` if the
-computer cannot comfortably load the 1.7B model. Do not enable local generation
-on Streamlit Cloud; its app process does not have enough memory for these model
-weights.
+`Qwen/Qwen3-0.6B` unless `TRANSFORMERS_MODEL` is already set. This is the
+lighter, faster demo setting. The model downloads on its first use and is
+cached on that computer. If the computer has enough memory and you want to try
+a larger model, set `$env:TRANSFORMERS_MODEL = "Qwen/Qwen3-1.7B"` before running
+the script. Do not enable local generation on Streamlit Cloud; its app process
+does not have enough memory for these model weights.
 
 ## PostgreSQL for editable project records
 

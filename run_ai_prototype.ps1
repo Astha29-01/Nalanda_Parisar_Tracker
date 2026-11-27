@@ -25,7 +25,7 @@ if ($LASTEXITCODE -ne 0) {
 
 $env:TRANSFORMERS_ENABLED = "true"
 if (-not $env:TRANSFORMERS_MODEL) {
-    $env:TRANSFORMERS_MODEL = "Qwen/Qwen3-1.7B"
+    $env:TRANSFORMERS_MODEL = "Qwen/Qwen3-0.6B"
 }
 
 Write-Host "Starting Nalanda AI prototype with $env:TRANSFORMERS_MODEL"
