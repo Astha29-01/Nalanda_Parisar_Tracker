@@ -402,7 +402,11 @@ def _capacity_listing_answer(
 
     details = "\n\n".join(
         f"**{record['metadata'].get('source', 'Project')}**\n"
-        f"{record['page_content']}"
+        + "\n".join(
+            f"- {line}"
+            for line in record["page_content"].splitlines()
+            if line.strip()
+        )
         for record in matches
     )
     count = len(matches)
